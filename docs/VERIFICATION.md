@@ -50,3 +50,27 @@ Linux/macOS execution were not exercised. Online acquisition and current-junctio
 activation currently target native Windows x64; existing platform behavior is
 covered by applicable portable/unit tests but is not native acceptance on those
 other platforms. Publication/signing/remote CI were not performed.
+
+## Form, PATH precedence and shortcut follow-up (Windows x64, 2026-11-24)
+
+`build.cmd build` and `build.cmd verify` passed after restoring the themed form
+for online/current installers. The full gate passed 195 test executions,
+including form PATH consent/CLI opt-out controls, modal confirmation default-No
+and Escape behavior, worker consent/disconnection, legacy WindowsPowerShell and
+missing/mixed-case PATH references, and native COM shortcut target/icon checks
+across update and owned uninstall. Registry tests still use isolated keys only.
+
+The PowerShell consumer's offline validation and task-owned installer delivery
+passed. Its rebuilt standalone executable displayed the actual Cursive form in a
+native terminal with Latest stable, system PATH and Start Menu controls. The
+locked PATH opt-out remained unchecked; explicit cancellation returned 130 and
+created no installation. A separate disposable PowerShell 7.7.0 installation
+created PowerShell.lnk beneath an explicit temporary Start Menu directory.
+Windows COM verified both its target and embedded icon location use current;
+the actual PowerShell icon resource was inspected. Persistent PATH writes were
+disabled throughout acceptance.
+Repeat installation reused the verified payload and kept one build. Retained
+uninstall removed the disposable shortcut, junction and executables, preserving
+configuration. Both persistent user and system PATH strings and registry types
+were unchanged against the follow-up baseline. Live UAC/system PATH writes and
+native other-platform checks remain unexecuted.

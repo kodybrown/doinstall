@@ -93,6 +93,65 @@ impl Fixture {
 
 #[cfg(windows)]
 #[test]
+fn current_start_menu_shortcut_and_embedded_icon_follow_the_junction_across_updates() {
+  use windows::{
+    core::{Interface, PCWSTR},
+    Win32::{
+      System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+        STGM_READ,
+      },
+      UI::Shell::{IShellLinkW, ShellLink, SLGP_RAWPATH},
+    },
+  };
+  fn read_shortcut(path: &std::path::Path) -> (PathBuf, PathBuf, i32) {
+    unsafe {
+      CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+      let result = {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+        let persist: IPersistFile = link.cast().unwrap();
+        let filename: Vec<u16> = path.to_str().unwrap().encode_utf16().chain(Some(0)).collect();
+        persist.Load(PCWSTR(filename.as_ptr()), STGM_READ).unwrap();
+        let mut target = vec![0u16; 32768];
+        let mut icon = vec![0u16; 32768];
+        let mut index = -1;
+        link.GetPath(&mut target, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32).unwrap();
+        link.GetIconLocation(&mut icon, &mut index).unwrap();
+        let path = |buffer: &[u16]| {
+          PathBuf::from(String::from_utf16(&buffer[..buffer.iter().position(|c| *c == 0).unwrap()]).unwrap())
+        };
+        (path(&target), path(&icon), index)
+      };
+      CoUninitialize();
+      result
+    }
+  }
+  let f = Fixture::new();
+  f.enable_current();
+  let menu = f._temp.path().join("Disposable Start Menu");
+  fs::create_dir(&menu).unwrap();
+  fs::write(menu.join("unrelated.txt"), "keep").unwrap();
+  f.configure(|p| {
+    p["runtime"]["shortcuts"] =
+      json!([{"name":"PowerShell","executable":"probe.exe","icon":"probe.exe","terminal":true,"start-menu":true}]);
+    p["runtime"]["values"]["start-menu-dir"] = menu.to_string_lossy().into_owned().into();
+    p["runtime"]["values"]["start-menu-shortcuts"] = true.into();
+  });
+  for version in ["1.0.0", "2.0.0"] {
+    f.update(version);
+    f.good(&[]);
+    let (target, icon, index) = read_shortcut(&menu.join("PowerShell.lnk"));
+    assert_eq!(target, f.root.join("current/probe.exe"));
+    assert_eq!(icon, target);
+    assert_eq!(index, 0);
+  }
+  assert!(f.uninstall(&[]).status.success());
+  assert!(!menu.join("PowerShell.lnk").exists());
+  assert_eq!(fs::read_to_string(menu.join("unrelated.txt")).unwrap(), "keep");
+}
+
+#[cfg(windows)]
+#[test]
 fn current_installs_updates_reuses_and_uninstalls_without_touching_path() {
   let f = Fixture::new();
   f.enable_current();

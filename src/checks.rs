@@ -130,6 +130,12 @@ pub fn validate(package: &Package) -> Result<()> {
       "Unsupported PATH placement or elevation policy"
     );
     files::name(&path.position.before_command)?;
+    if let Some(text) = &path.position.before_path_containing {
+      ensure!(
+        !text.trim().is_empty() && text.len() <= 256 && !text.chars().any(char::is_control),
+        "before-path-containing must be nonempty text without control characters"
+      );
+    }
     ensure!(
       !package.runtime.values.contains_key("add-to-path")
         && !package.runtime.defaults.values().any(|v| v.contains_key("add-to-path"))
@@ -256,6 +262,9 @@ pub fn validate_execution(package: &Package, directory: &Path) -> Result<()> {
 }
 
 pub fn confirm(prompt: &str, options: &config::Options, package: &Package) -> Result<()> {
+  if let Some(result) = console::confirm_operation(prompt) {
+    return result;
+  }
   ensure!(options.prompts(package)?, "{prompt} Rerun interactively to make this choice.");
   console::confirm(
     &Input {
@@ -278,9 +287,9 @@ pub fn preflight(package: &Package, options: &config::Options) -> Result<()> {
   for rule in &preflight.installed_applications {
     for name in installed_applications(&rule.r#match)? {
       console::diagnostic(&format!("Existing MSI installation: {name}. To remove it, open Windows Settings > Apps > Installed apps, select that exact entry, and choose Uninstall. Close its running processes first. Existing shortcuts/tasks using its absolute path require updating."));
-      if options.prompts(package)? {
+      if console::in_operation() || options.prompts(package)? {
         confirm(
-          "Keep that MSI installation and continue with a separate installation?",
+          &format!("Existing MSI installation: {name}.\nKeep it and continue with a separate installation?\nTo remove it manually, cancel setup, open Windows Settings > Apps > Installed apps, uninstall that entry, then rerun setup."),
           options,
           package,
         )?;

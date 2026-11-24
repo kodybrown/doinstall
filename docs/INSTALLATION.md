@@ -437,8 +437,12 @@ ownership, the file is conservatively preserved as unowned on retry.
 Schema 1 also accepts a `source` instead of a local `payload`. An authored online
 recipe omits `application.version`: the GitHub release tag supplies it. Existing
 local-payload configurations retain their behavior. New policy blocks use strict
-field/type validation. Online/current installers use the interactive line prompts;
-the existing dialog remains available for ordinary bundled installers.
+field/type validation. Interactive online/current installers use the same themed
+setup form as bundled installers, with release resolution/download progress and
+modal MSI/manual-selection confirmations. `--plain` selects line prompts;
+`--non-interactive` remains unattended. The form shows the selected PATH scope
+and directory, offers an independent PATH checkbox, and honors an explicit
+`--set add-to-path=false` as a locked opt-out.
 
 ```yaml
 source:
@@ -538,7 +542,11 @@ The explicit CLI opt-out `--set add-to-path=false` disables all PATH writes for
 disposable acceptance. `scope` is `user` or `system`, independent of installation
 scope. The directory must expose this installation's managed junction. Remove
 duplicates of that target and insert it before the first persistent PATH entry
-providing the configured command, otherwise append it. Preserve unrelated entries,
+providing the configured command, otherwise append it. The optional
+`position.before-path-containing` also matches raw or expanded PATH entries,
+ignoring case, whether or not the directory or command exists. For PowerShell,
+use `before-path-containing: PowerShell` to precede WindowsPowerShell as well as
+other PowerShell directories. The earliest command or text match wins. Preserve unrelated entries,
 unexpanded references, and registry string types. Existing shells retain their
 environment; Windows is notified after successful changes.
 

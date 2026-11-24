@@ -969,3 +969,25 @@
   retained-installer/uninstall acceptance passed on Windows x64. Both persistent
   PATH values remained unchanged. See docs/VERIFICATION.md for commands and the
   deliberately unexecuted live elevation/system PATH and other-platform acceptance.
+
+### 2026-11-24 Restore themed online setup and related-command PATH precedence
+
+- Route interactive online/current installers through the existing setup form.
+  Show the selected system/user PATH policy with a checkbox, lock explicit CLI
+  opt-outs, and display unresolved versions as Latest stable. MSI coexistence and
+  manual-selection decisions use modal confirmations with No as the default;
+  Escape, cancellation, disconnection, and backend closure cannot grant consent.
+- Add optional case-insensitive before-path-containing placement alongside command
+  detection, matching raw or expanded entries even when their directories are
+  missing. PowerShell recipes can now precede WindowsPowerShell entries that
+  provide powershell.exe instead of pwsh.exe, preserving unrelated ordering/types.
+- Add regressions for form policy controls/confirmation dispatch, related PATH
+  references, and real Windows Start Menu shortcuts whose target and embedded
+  icon follow current across updates and are removed through owned uninstall.
+- Verification: build and the full source gate passed all 195 test executions,
+  format, strict Clippy, executable/shim inspection and whitespace checks. The
+  rebuilt online installer displayed the native terminal form; cancel created
+  no installation. Disposable PowerShell 7.7.0 install and COM inspection confirmed
+  the Start Menu shortcut uses current for both its target and PowerShell icon.
+  Repeat kept one build; retained uninstall removed the temporary shortcut,
+  junction and executables. Persistent user/system PATH values/types were unchanged.

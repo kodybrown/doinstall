@@ -197,7 +197,7 @@ mod windows_path {
       .trim_end_matches('\\')
       .to_lowercase()
   }
-  fn reordered(value: &PathValue, directory: &Path, command: &str) -> Result<String> {
+  fn reordered(value: &PathValue, directory: &Path, position: &crate::model::PathPosition) -> Result<String> {
     let target = directory.to_str().context("PATH directory is not Unicode")?;
     ensure!(
       !target.contains([';', '\0', '%']),
@@ -218,16 +218,25 @@ mod windows_path {
     }
     let index = entries
       .iter()
-      .position(|entry| expand_entry(entry).is_ok_and(|s| Path::new(s.trim_matches('"')).join(command).is_file()))
+      .position(|entry| {
+        let expanded = expand_entry(entry).ok();
+        // A related command family may use another executable name, or its
+        // directory may no longer exist. Match the raw/expanded path as well.
+        position.before_path_containing.as_ref().is_some_and(|text| {
+          let text = text.to_lowercase();
+          entry.to_lowercase().contains(&text)
+            || expanded.as_ref().is_some_and(|value| value.to_lowercase().contains(&text))
+        }) || expanded.is_some_and(|s| Path::new(s.trim_matches('"')).join(&position.before_command).is_file())
+      })
       .unwrap_or(entries.len());
     entries.insert(index, target.into());
     Ok(entries.join(";"))
   }
-  pub(crate) fn reorder_key(key: HKEY, directory: &Path, command: &str) -> Result<bool> {
+  pub(crate) fn reorder_key(key: HKEY, directory: &Path, position: &crate::model::PathPosition) -> Result<bool> {
     // The key is borrowed; its caller retains ownership.
     let key = std::mem::ManuallyDrop::new(Registry(key));
     let original = key.read()?;
-    let desired = reordered(&original, directory, command)?;
+    let desired = reordered(&original, directory, position)?;
     if desired == original.text {
       return Ok(false);
     }
@@ -243,7 +252,12 @@ mod windows_path {
     }
     Ok(true)
   }
-  pub(crate) fn apply_policy(directory: &Path, command: &str, system: bool, write: bool) -> Result<bool> {
+  pub(crate) fn apply_policy(
+    directory: &Path,
+    position: &crate::model::PathPosition,
+    system: bool,
+    write: bool,
+  ) -> Result<bool> {
     let (base, name) = if system {
       (
         HKEY_LOCAL_MACHINE,
@@ -257,9 +271,9 @@ mod windows_path {
     };
     if !write {
       let value = key.read()?;
-      return Ok(reordered(&value, directory, command)? != value.text);
+      return Ok(reordered(&value, directory, position)? != value.text);
     }
-    reorder_key(key.0, directory, command)
+    reorder_key(key.0, directory, position)
   }
   pub(crate) fn broadcast() {
     unsafe {
@@ -347,6 +361,54 @@ mod windows_path {
   mod tests {
     use super::*;
     #[test]
+    fn powershell_precedence_includes_legacy_missing_and_case_insensitive_path_references() {
+      let target = Path::new(r"C:\Users\test\AppData\Local\Programs\PowerShell\current");
+      let position = crate::model::PathPosition {
+        before_command: "pwsh.exe".into(),
+        before_path_containing: Some("PowerShell".into()),
+        otherwise: "append".into(),
+      };
+      for kind in [REG_SZ, REG_EXPAND_SZ] {
+        for related in [
+          r"%SystemRoot%\System32\WindowsPowerShell\v1.0\",
+          r"C:\missing\pOwErShElL-old",
+        ] {
+          let original = format!(
+            r"C:\Users\test\Bin;%SystemRoot%\System32;{related};C:\unrelated;;{}",
+            target.display()
+          );
+          let desired = reordered(
+            &PathValue {
+              text: original,
+              kind,
+            },
+            target,
+            &position,
+          )
+          .unwrap();
+          assert_eq!(
+            desired,
+            format!(
+              r"C:\Users\test\Bin;%SystemRoot%\System32;{};{related};C:\unrelated;",
+              target.display()
+            )
+          );
+          assert_eq!(
+            reordered(
+              &PathValue {
+                text: desired.clone(),
+                kind
+              },
+              target,
+              &position
+            )
+            .unwrap(),
+            desired
+          );
+        }
+      }
+    }
+    #[test]
     fn ordered_path_policy_uses_a_disposable_key_and_preserves_unrelated_entries() {
       use windows::Win32::System::Registry::RegDeleteTreeW;
       let fixture = tempfile::tempdir().unwrap();
@@ -361,6 +423,11 @@ mod windows_path {
       );
       let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
       let key = Registry::open(HKEY_CURRENT_USER, PCWSTR(wide.as_ptr()), true).unwrap().unwrap();
+      let position = crate::model::PathPosition {
+        before_command: "probe.exe".into(),
+        before_path_containing: None,
+        otherwise: "append".into(),
+      };
       for kind in [REG_SZ, REG_EXPAND_SZ] {
         let original = format!(
           "C:\\unrelated;%USERPROFILE%\\Bin;{};{}\\;{}",
@@ -372,14 +439,14 @@ mod windows_path {
         unsafe {
           RegSetValueExW(key.0, w!("Path"), None, kind, Some(&data)).ok().unwrap();
         }
-        assert!(reorder_key(key.0, &target, "probe.exe").unwrap());
+        assert!(reorder_key(key.0, &target, &position).unwrap());
         let actual = key.read().unwrap();
         assert_eq!(actual.kind, kind);
         assert_eq!(
           actual.text,
           format!("C:\\unrelated;%USERPROFILE%\\Bin;{};{}", target.display(), old.display())
         );
-        assert!(!reorder_key(key.0, &target, "probe.exe").unwrap());
+        assert!(!reorder_key(key.0, &target, &position).unwrap());
       }
       drop(key);
       unsafe {

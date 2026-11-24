@@ -64,6 +64,7 @@ struct State {
   cancel: Arc<AtomicBool>,
   interrupt: Arc<AtomicBool>,
   confirming_cancel: bool,
+  pending_choice: Option<std::sync::mpsc::SyncSender<bool>>,
   stage: Stage,
   messages: Vec<(String, bool)>,
   outcome: Option<Result<()>>,
@@ -190,6 +191,11 @@ fn run(action: Action, options: Options, values: BTreeMap<String, Value>) -> Res
     anyhow!("Cannot initialize terminal UI: {error}. Use --plain for line prompts.")
   })?;
   let mut state = siv.take_user_data::<State>().unwrap();
+  if state.outcome.is_none() {
+    // Backend closure must release a worker waiting for a form confirmation.
+    state.cancel.store(true, Ordering::SeqCst);
+    state.pending_choice.take();
+  }
   if let Some(worker) = state.worker.take() {
     let completed = worker.join().map_err(|_| anyhow!("Installer worker panicked"))?;
     // If the backend exited before processing the summary callback, report the
@@ -226,6 +232,7 @@ fn setup(siv: &mut Cursive, action: Action, options: Options, values: BTreeMap<S
     cancel: Arc::new(AtomicBool::new(false)),
     interrupt: Arc::new(AtomicBool::new(false)),
     confirming_cancel: false,
+    pending_choice: None,
     stage: Stage::Choices,
     messages: vec![],
     outcome: None,
@@ -242,7 +249,12 @@ fn setup(siv: &mut Cursive, action: Action, options: Options, values: BTreeMap<S
 fn choices(siv: &mut Cursive) {
   let state = siv.user_data::<State>().unwrap();
   let package = state.action.package();
-  let title = format!("{} · {}", package.application.name, package.application.version);
+  let version = if package.application.version.is_empty() {
+    "Latest stable"
+  } else {
+    &package.application.version
+  };
+  let title = format!("{} · {version}", package.application.name);
   let description = [
     &package.application.description,
     &package.application.copyright,
@@ -306,7 +318,7 @@ fn choices(siv: &mut Cursive) {
       let group = group_index(&name, input);
       if previous_group != Some(group) {
         if previous_group == Some(1) {
-          content.add_child(TextView::new("").with_name("path-status"));
+          path_controls(&mut content, package, &state.options);
           path_status_added = true;
         }
         if previous_group.is_some() {
@@ -360,7 +372,7 @@ fn choices(siv: &mut Cursive) {
       }
     }
     if !path_status_added {
-      content.add_child(TextView::new("").with_name("path-status"));
+      path_controls(&mut content, package, &state.options);
     }
   }
   let action_label = if state.action.uninstall() {
@@ -381,6 +393,23 @@ fn choices(siv: &mut Cursive) {
     .with_name("installer-dialog");
   siv.screen_mut().add_layer(Transparent(SizedDialog::new(dialog)));
   refresh_dependencies(siv);
+}
+fn path_controls(content: &mut LinearLayout, package: &Package, options: &Options) {
+  if let Some(policy) = &package.runtime.path {
+    let enabled = !options.values.get("add-to-path").is_some_and(|v| v == false || v == "false");
+    content.add_child(
+      FocusRow::new(
+        Checkbox::new()
+          .with_checked(enabled)
+          .on_change(|s, _| refresh_dependencies(s))
+          .with_enabled(!options.values.contains_key("add-to-path")),
+        format!("Configure {} PATH", policy.scope),
+      )
+      .with_name("path-policy-enabled")
+      .full_width(),
+    );
+  }
+  content.add_child(TextView::new("").with_name("path-status"));
 }
 fn group_index(name: &str, input: &Input) -> u32 {
   input.group_index.unwrap_or(match name {
@@ -408,7 +437,7 @@ fn names_contains_builtin(name: &str) -> bool {
 }
 fn visible(package: &Package, name: &str) -> bool {
   match name {
-    "add-to-path" => cfg!(windows),
+    "add-to-path" => cfg!(windows) && package.runtime.path.is_none(),
     "desktop-shortcuts" | "desktop-dir" => package.runtime.shortcuts.iter().any(|s| s.desktop),
     "start-menu-shortcuts" | "start-menu-dir" => {
       !cfg!(target_os = "macos") && package.runtime.shortcuts.iter().any(|s| s.start_menu)
@@ -425,6 +454,8 @@ fn form_values(siv: &mut Cursive) -> BTreeMap<String, Value> {
   let fields = state.fields.clone();
   let inputs = state.inputs.clone();
   let path_choice = state.path_choice;
+  let path_policy = state.action.package().runtime.path.is_some();
+  let explicit_path = state.options.values.contains_key("add-to-path");
   for name in fields {
     let value = match inputs[&name].kind.as_str() {
       "boolean" if name == "add-to-path" && path_choice.is_some() => path_choice.map(Value::Bool),
@@ -436,6 +467,18 @@ fn form_values(siv: &mut Cursive) -> BTreeMap<String, Value> {
     };
     if let Some(value) = value {
       values.insert(name, value);
+    }
+  }
+  if path_policy {
+    if siv
+      .call_on_name("path-policy-enabled", |view: &mut FocusRow| view.is_checked())
+      .unwrap_or(false)
+    {
+      if !explicit_path {
+        values.remove("add-to-path");
+      }
+    } else {
+      values.insert("add-to-path".into(), false.into());
     }
   }
   values
@@ -451,6 +494,7 @@ fn refresh_dependencies_with_path_check(siv: &mut Cursive, check_path: impl FnOn
   let fields = state.fields.clone();
   let derived = state.derived_bin;
   let options = state.options.clone();
+  let path_policy = state.action.package().runtime.path.clone();
   let mut values = form_values(siv);
   if derived
     && let Ok(root) = config::path(&values, "install-dir")
@@ -465,7 +509,7 @@ fn refresh_dependencies_with_path_check(siv: &mut Cursive, check_path: impl FnOn
   }
   let directory = config::command_directory(&values);
   let path_presence = match &directory {
-    Ok(directory) if cfg!(windows) => Some(check_path(directory)),
+    Ok(directory) if cfg!(windows) && path_policy.is_none() => Some(check_path(directory)),
     _ => None,
   };
   let already_on_path = matches!(&path_presence, Some(Ok(true)));
@@ -524,7 +568,25 @@ fn refresh_dependencies_with_path_check(siv: &mut Cursive, check_path: impl FnOn
       None if directory.is_ok() => "Add the selected command directory to your shell PATH manually.".into(),
       None => "Enter an absolute installation and command directory.".into(),
   };
-  if cfg!(windows) && !already_on_path && options.values.contains_key("add-to-path") {
+  if let Some(policy) = path_policy {
+    status = if values.contains_key("add-to-path") {
+      "PATH will remain unchanged.".into()
+    } else {
+      let directory = config::expand(&policy.directory, &values).unwrap_or_else(|error| format!("{error:#}"));
+      let mut description = format!(
+        "{} PATH: {directory}\nBefore entries providing {}",
+        policy.scope, policy.position.before_command
+      );
+      if let Some(text) = &policy.position.before_path_containing {
+        description.push_str(&format!(" or containing {text}"));
+      }
+      description.push('.');
+      if policy.scope == "system" {
+        description.push_str("\nAffects all users; administrator approval may be required.");
+      }
+      description
+    };
+  } else if cfg!(windows) && !already_on_path && options.values.contains_key("add-to-path") {
     status.push_str("\nThis option is locked by the command-line setting.");
   }
   siv.call_on_name("path-status", |view: &mut TextView| {
@@ -630,6 +692,29 @@ fn report(siv: &mut Cursive, event: OperationEvent) {
       });
       siv.user_data::<State>().unwrap().messages.push((message, true));
     }
+    OperationEvent::Confirmation { prompt, response } => {
+      dismiss_cancel(siv);
+      let state = siv.user_data::<State>().unwrap();
+      if state.stage != Stage::Working || state.cancel.load(Ordering::SeqCst) || state.pending_choice.is_some() {
+        let _ = response.send(false);
+        return;
+      }
+      state.pending_choice = Some(response);
+      let mut dialog = Dialog::around(TextView::new(prompt).scrollable())
+        .title("Confirm installation choice")
+        .button("Yes", |s| answer_choice(s, true))
+        .button("No", |s| answer_choice(s, false));
+      let _ = dialog.set_focus(cursive::views::DialogFocus::Button(1));
+      siv
+        .screen_mut()
+        .add_layer(Transparent(Form::popup(dialog).with_name("installation-choice")));
+    }
+  }
+}
+fn answer_choice(siv: &mut Cursive, answer: bool) {
+  if let Some(response) = siv.user_data::<State>().unwrap().pending_choice.take() {
+    siv.pop_layer();
+    let _ = response.send(answer);
   }
 }
 fn finished(siv: &mut Cursive, outcome: Result<()>) {
@@ -661,7 +746,8 @@ fn finished(siv: &mut Cursive, outcome: Result<()>) {
   state.outcome = Some(outcome);
   // The worker can finish while confirmation is open. Remove the modal before
   // replacing progress, so a stale Yes cannot act on the completed operation.
-  let confirming = state.confirming_cancel;
+  let choice_open = state.pending_choice.take().is_some();
+  let confirming = state.confirming_cancel || choice_open;
   state.confirming_cancel = false;
   if confirming {
     siv.pop_layer();
@@ -685,6 +771,10 @@ fn cancel_or_close(siv: &mut Cursive) {
   let state = siv.user_data::<State>().unwrap();
   if state.stage == Stage::Summary {
     siv.quit();
+    return;
+  }
+  if state.pending_choice.is_some() {
+    answer_choice(siv, false);
     return;
   }
   if state.confirming_cancel {
@@ -848,6 +938,113 @@ mod tests {
       values,
     );
     (temp, siv, root)
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn online_form_exposes_system_path_policy_and_preserves_explicit_opt_out() {
+    let (_temp, mut base, _root) = fixture();
+    let mut action = base.user_data::<State>().unwrap().action.clone();
+    let Action::Install { package, .. } = &mut action else {
+      unreachable!()
+    };
+    package.application.version.clear();
+    package.payload.clear();
+    package.runtime.values.remove("add-to-path");
+    package.source = Some(serde_json::from_value(json!({"kind":"github-release","repository":"owner/app","release":"latest-stable","version":{"from":"tag","strip-prefix":"v"},"asset":"app-${version}-${architecture}.zip","archive":"zip","checksum":{"algorithm":"sha256","from":"asset-digest"}})).unwrap());
+    package.runtime.activation = Some(
+      serde_json::from_value(json!({"kind":"current","name":"current","link":"junction","on-manual-change":"prompt"}))
+        .unwrap(),
+    );
+    package.runtime.path = Some(serde_json::from_value(json!({"scope":"system","directory":"${install-dir}/current","position":{"before-command":"pwsh.exe","before-path-containing":"PowerShell","otherwise":"append"},"elevation":"when-needed"})).unwrap());
+    config::validate(package).unwrap();
+    for opted_out in [false, true] {
+      let options = Options {
+        values: if opted_out {
+          BTreeMap::from([("add-to-path".into(), false.into())])
+        } else {
+          BTreeMap::new()
+        },
+        ..Options::default()
+      };
+      let mut siv = Cursive::new();
+      let values = config::default_values(action.package(), &options).unwrap();
+      setup(&mut siv, action.clone(), options, values);
+      let mut runner = siv.runner(backend(Arc::new(AtomicUsize::new(100))));
+      runner.refresh();
+      assert!(!runner.user_data::<State>().unwrap().fields.contains(&"add-to-path".into()));
+      assert_eq!(
+        runner
+          .call_on_name("path-policy-enabled", |v: &mut FocusRow| v.is_checked())
+          .unwrap(),
+        !opted_out
+      );
+      assert_eq!(
+        runner
+          .call_on_name("path-policy-enabled", |v: &mut FocusRow| v.is_enabled())
+          .unwrap(),
+        !opted_out
+      );
+      assert_eq!(
+        form_values(&mut runner).get("add-to-path"),
+        if opted_out {
+          Some(&Value::Bool(false))
+        } else {
+          None
+        }
+      );
+      refresh_dependencies_with_path_check(&mut runner, |_| {
+        panic!("System policy must not use the legacy user PATH check")
+      });
+      if !opted_out {
+        runner.focus_name("path-policy-enabled").unwrap();
+        runner.on_event(Event::Char(' '));
+        assert_eq!(form_values(&mut runner)["add-to-path"], false);
+      }
+    }
+  }
+
+  #[test]
+  fn working_form_confirmations_default_to_no_and_escape_rejects_them() {
+    let (_temp, mut siv, _root) = fixture();
+    siv.user_data::<State>().unwrap().stage = Stage::Working;
+    let mut runner = siv.runner(backend(Arc::new(AtomicUsize::new(100))));
+    runner.refresh();
+    for answer in [None, Some(false), Some(true)] {
+      let (response, received) = std::sync::mpsc::sync_channel(1);
+      report(
+        &mut runner,
+        OperationEvent::Confirmation {
+          prompt: "Replace the manually selected version?".into(),
+          response,
+        },
+      );
+      runner.refresh();
+      match answer {
+        None => runner.on_event(Event::Key(Key::Enter)),
+        Some(false) => runner.on_event(Event::Key(Key::Esc)),
+        Some(true) => {
+          runner.on_event(Event::Key(Key::Left));
+          runner.on_event(Event::Key(Key::Enter));
+        }
+      }
+      assert_eq!(
+        received.recv_timeout(std::time::Duration::from_secs(1)).unwrap(),
+        answer == Some(true)
+      );
+      assert!(runner.user_data::<State>().unwrap().pending_choice.is_none());
+    }
+    let (response, received) = std::sync::mpsc::sync_channel(1);
+    report(
+      &mut runner,
+      OperationEvent::Confirmation {
+        prompt: "Still waiting?".into(),
+        response,
+      },
+    );
+    finished(&mut runner, Err(console::Canceled.into()));
+    assert!(received.recv().is_err());
+    assert!(runner.find_name::<Form>("installation-choice").is_none());
   }
 
   #[test]

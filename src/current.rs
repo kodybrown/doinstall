@@ -110,7 +110,10 @@ pub fn reconcile(root: &Path, old: &mut Receipt, package: &Package, options: &co
     let snapshot: Package = files::read_yaml(&target_path(root, &selected)?.join("installer.yaml"))?;
     crate::console::message(&format!("Manually selected version: {}", snapshot.application.version));
     checks::confirm(
-      "Install and activate the requested version instead of this manual selection?",
+      &format!(
+        "Manually selected version: {}.\nInstall and activate the requested version instead of this manual selection?",
+        snapshot.application.version
+      ),
       options,
       package,
     )?;

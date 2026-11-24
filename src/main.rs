@@ -147,12 +147,7 @@ fn run() -> Result<()> {
         .values
         .insert("install-dir".into(), root.to_string_lossy().to_string().into());
     }
-    if !options.plain
-      && package.source.is_none()
-      && package.runtime.activation.is_none()
-      && package.runtime.path.is_none()
-      && options.prompts(&package)?
-    {
+    if !options.plain && options.prompts(&package)? {
       return tui::install(config_file, package, options);
     }
     engine::install(&config_file, package, &options)

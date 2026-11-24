@@ -19,10 +19,10 @@ pub fn apply(root: &Path, package: &Package, options: &config::Options) -> Resul
   #[cfg(windows)]
   {
     let system = policy.scope == "system";
-    if !crate::user_path::apply_policy(&directory, &policy.position.before_command, system, false)? {
+    if !crate::user_path::apply_policy(&directory, &policy.position, system, false)? {
       return Ok(());
     }
-    match crate::user_path::apply_policy(&directory, &policy.position.before_command, system, true) {
+    match crate::user_path::apply_policy(&directory, &policy.position, system, true) {
       Ok(_) => (),
       Err(error) if system && access_denied(&error) => {
         crate::console::message("Administrator approval is needed to update the system PATH.");
@@ -108,7 +108,7 @@ pub fn helper(arguments: &[String]) -> Result<()> {
   crate::current::verify_selected(root, current)?;
   #[cfg(windows)]
   {
-    crate::user_path::apply_policy(&directory, &arguments[2], true, true)?;
+    crate::user_path::apply_policy(&directory, &policy.position, true, true)?;
     crate::user_path::broadcast();
     Ok(())
   }

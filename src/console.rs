@@ -5,8 +5,10 @@ use std::{
   io::{BufRead, IsTerminal, Write},
   sync::{
     atomic::{AtomicBool, Ordering},
+    mpsc::{self, RecvTimeoutError, SyncSender},
     Arc, Mutex,
   },
+  time::Duration,
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -16,6 +18,10 @@ pub enum OperationEvent {
   Phase(String),
   Message(String),
   Warning(String),
+  Confirmation {
+    prompt: String,
+    response: SyncSender<bool>,
+  },
 }
 #[derive(Clone)]
 pub struct Operation {
@@ -57,6 +63,29 @@ pub fn with_operation<T>(operation: Operation, action: impl FnOnce() -> T) -> T 
   OPERATION.with(|slot| *slot.borrow_mut() = Some(operation));
   let _reset = Reset;
   action()
+}
+pub fn in_operation() -> bool {
+  OPERATION.with(|slot| slot.borrow().is_some())
+}
+/// Ask the active form rather than reading stdin from its background worker.
+/// A closed form or rejected choice must never become implicit consent.
+pub fn confirm_operation(prompt: &str) -> Option<Result<()>> {
+  let operation = OPERATION.with(|slot| slot.borrow().clone())?;
+  let (response, answers) = mpsc::sync_channel(1);
+  (operation.report)(OperationEvent::Confirmation {
+    prompt: prompt.into(),
+    response,
+  });
+  Some(loop {
+    if operation.cancel.load(Ordering::SeqCst) {
+      break Err(Canceled.into());
+    }
+    match answers.recv_timeout(Duration::from_millis(100)) {
+      Ok(true) => break Ok(()),
+      Ok(false) | Err(RecvTimeoutError::Disconnected) => break Err(Canceled.into()),
+      Err(RecvTimeoutError::Timeout) => (),
+    }
+  })
 }
 pub fn checkpoint(label: &str, cancelable: bool) -> Result<()> {
   OPERATION.with(|slot| {
@@ -303,6 +332,36 @@ pub fn confirm(input: &Input, default: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
   use super::*;
+  #[test]
+  fn form_confirmations_require_explicit_consent_and_fail_closed_on_disconnect_or_cancel() {
+    assert!(confirm_operation("No active form").is_none());
+    for mode in 0..4 {
+      let cancel = Arc::new(AtomicBool::new(false));
+      let signal = cancel.clone();
+      let operation = Operation {
+        cancel,
+        report: Arc::new(move |event| {
+          let OperationEvent::Confirmation { response, .. } = event else {
+            panic!("Expected a form confirmation");
+          };
+          match mode {
+            0 => response.send(true).unwrap(),
+            1 => response.send(false).unwrap(),
+            2 => drop(response),
+            _ => {
+              signal.store(true, Ordering::SeqCst);
+            }
+          }
+        }),
+      };
+      let result = with_operation(operation, || confirm_operation("Continue?").unwrap());
+      assert_eq!(result.is_ok(), mode == 0);
+      if let Err(error) = result {
+        assert!(error.is::<Canceled>());
+      }
+      assert!(!in_operation());
+    }
+  }
   #[test]
   fn yes_no_defaults_retry_and_eof() {
     let input = Input {

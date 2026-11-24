@@ -36,13 +36,14 @@ fn online_recipe_validation_is_offline_and_rejects_conflicting_or_unknown_polici
   assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
   assert!(String::from_utf8_lossy(&output.stdout).contains("Valid online installer recipe"));
   let original: Value = serde_saphyr::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
-  for change in 0..4 {
+  for change in 0..5 {
     let mut value = original.clone();
     match change {
       0 => value["payload"] = "also-a-payload".into(),
       1 => value["runtime"]["values"] = json!({"add-to-path":true}),
       2 => value["source"]["checksum"]["algorithm"] = "md5".into(),
-      _ => value["runtime"]["activation"]["on-manual-change"] = "silently-overwrite".into(),
+      3 => value["runtime"]["activation"]["on-manual-change"] = "silently-overwrite".into(),
+      _ => value["runtime"]["path"]["position"]["before-path-containing"] = "".into(),
     }
     fs::write(&config, serde_saphyr::to_string(&value).unwrap()).unwrap();
     assert!(!runtime(&config, &["--validate"]).status.success());

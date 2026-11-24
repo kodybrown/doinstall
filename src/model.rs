@@ -315,6 +315,8 @@ pub struct PathPolicy {
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct PathPosition {
   pub before_command: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub before_path_containing: Option<String>,
   pub otherwise: String,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
