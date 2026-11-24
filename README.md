@@ -11,7 +11,9 @@ their own runtime requirements.
 Windows x64 recipes can also acquire a checksum-verified GitHub release ZIP at
 installation time, activate a receipt-owned `current` junction, and select user
 or system PATH scope and command precedence. See the [online installer contract](docs/INSTALLATION.md#online-github-zip-sources-windows-x64)
-and [verification record](docs/VERIFICATION.md).
+and [verification record](docs/VERIFICATION.md). Optional [Windows Terminal
+integration](docs/INSTALLATION.md#windows-terminal-profiles) adds an owned profile
+and offers a separate default-profile choice while preserving JSONC settings.
 
 ## Install doinstall
 

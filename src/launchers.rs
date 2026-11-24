@@ -191,7 +191,6 @@ fn shortcut_file(output: &Path, build: &Path, shortcut: &Shortcut) -> Result<()>
     result
   }
 }
-#[cfg(windows)]
 pub(crate) fn quote_windows(value: &str) -> String {
   let mut result = String::from("\"");
   let mut slashes = 0;

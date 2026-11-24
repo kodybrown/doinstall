@@ -310,6 +310,8 @@ pub fn standard_inputs() -> BTreeMap<String, Input> {
     "additional-command",
     "add-to-path",
     "confirm-install",
+    "windows-terminal-profile",
+    "windows-terminal-default",
   ] {
     result.insert(
       name.into(),
@@ -336,7 +338,14 @@ pub fn standard_inputs() -> BTreeMap<String, Input> {
       choices: vec![],
     },
   );
-  for name in ["install-dir", "bin-dir", "desktop-dir", "start-menu-dir"] {
+  for name in [
+    "install-dir",
+    "bin-dir",
+    "desktop-dir",
+    "start-menu-dir",
+    "windows-terminal-fragments-dir",
+    "windows-terminal-settings-file",
+  ] {
     result.insert(
       name.into(),
       Input {
@@ -358,10 +367,14 @@ pub fn standard_inputs() -> BTreeMap<String, Input> {
     ("confirm-install", "Install with these settings?"),
     ("start-menu-shortcuts", "Create a Start Menu shortcut?"),
     ("start-menu-nested", "Place it inside a folder with the same name?"),
+    ("windows-terminal-profile", "Add a profile to Windows Terminal?"),
+    ("windows-terminal-default", "Make it Windows Terminal's default profile?"),
   ] {
     result.get_mut(name).unwrap().prompt = Some(prompt.into());
   }
   result.get_mut("prune-old-versions").unwrap().prompt = None;
+  result.get_mut("windows-terminal-fragments-dir").unwrap().prompt = None;
+  result.get_mut("windows-terminal-settings-file").unwrap().prompt = None;
   result
 }
 pub fn resolve(package: &Package, options: &Options) -> Result<BTreeMap<String, Value>> {
@@ -395,6 +408,11 @@ pub fn default_values(package: &Package, options: &Options) -> Result<BTreeMap<S
   let home = builtins()?;
   let home_path = &home["home"];
   let local = &home["local-app-data"];
+  let terminal_paths = if package.runtime.windows_terminal.is_some() {
+    Some(crate::windows_terminal::default_paths()?)
+  } else {
+    None
+  };
   let root = if cfg!(windows) {
     Path::new(local)
       .join("Programs")
@@ -409,6 +427,16 @@ pub fn default_values(package: &Package, options: &Options) -> Result<BTreeMap<S
     ("shortcut-name".into(), package.application.name.clone().into()),
     ("desktop-dir".into(), format!("{home_path}/Desktop").into()),
   ]);
+  if let Some((fragments, settings)) = terminal_paths {
+    values.insert(
+      "windows-terminal-fragments-dir".into(),
+      fragments.to_string_lossy().into_owned().into(),
+    );
+    values.insert(
+      "windows-terminal-settings-file".into(),
+      settings.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default().into(),
+    );
+  }
   if cfg!(windows) {
     let roaming = std::env::var("APPDATA").context("APPDATA is unavailable")?;
     values.insert(
@@ -482,6 +510,8 @@ fn resolve_with_io(
     "local-shortcuts",
     "shortcut-name",
     "start-menu-nested",
+    "windows-terminal-profile",
+    "windows-terminal-default",
   ];
   let mut order = leading.to_vec();
   order.extend(inputs.keys().map(String::as_str).filter(|key| !leading.contains(key)));
@@ -510,6 +540,10 @@ fn resolve_with_io(
       }
       "bin-dir" => enabled(&values, "additional-command"),
       "add-to-path" => cfg!(windows) && package.runtime.path.is_none(),
+      "windows-terminal-profile" => package.runtime.windows_terminal.is_some(),
+      "windows-terminal-default" => {
+        package.runtime.windows_terminal.is_some() && enabled(&values, "windows-terminal-profile")
+      }
       "confirm-install" => false,
       _ => true,
     };
@@ -585,7 +619,9 @@ fn resolve_with_io(
           "start-menu-shortcuts",
           "start-menu-nested",
           "local-shortcuts",
-          "add-to-path"
+          "add-to-path",
+          "windows-terminal-profile",
+          "windows-terminal-default"
         ]
         .contains(&key)
           || allowed
@@ -599,6 +635,9 @@ fn resolve_with_io(
     if interactive && key == "install-dir" {
       writeln!(writer)?;
     }
+  }
+  if package.runtime.windows_terminal.is_none() {
+    values.retain(|key, _| !key.starts_with("windows-terminal-"));
   }
   Ok(values)
 }

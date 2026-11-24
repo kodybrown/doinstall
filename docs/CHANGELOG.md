@@ -991,3 +991,22 @@
   the Start Menu shortcut uses current for both its target and PowerShell icon.
   Repeat kept one build; retained uninstall removed the temporary shortcut,
   junction and executables. Persistent user/system PATH values/types were unchanged.
+
+### 2026-11-24 Add optional Windows Terminal integration
+
+- Add separate form/plain/CLI choices to register a receipt-owned per-user
+  Terminal fragment and select its profile as Terminal's default. Profiles follow
+  current across versions; registration alone leaves settings unchanged.
+- Preserve JSONC comments, BOMs, newline style and unrelated settings when editing
+  defaultProfile. Back up original settings and journal owned changes before
+  writes. Refuse malformed/ambiguous settings and unowned or modified fragments;
+  coordinate writes by file and detect concurrent edits.
+- Uninstall removes unchanged owned fragments/backups and restores earlier
+  defaults only while still selecting the managed GUID, preserving later choices.
+  Win+X and the operating system's default terminal application are unchanged.
+- Verification: the full source gate passed all 203 test executions, format,
+  strict Clippy, binary/shim checks and whitespace. Disposable PowerShell 7.7.0
+  installation exercised profile registration and default selection; a repeat
+  through the native form reused one build. Retained uninstall removed the profile
+  and restored the original JSONC bytes. Live Terminal/PowerShell files and both
+  persistent PATH values/types matched their acceptance baselines afterward.

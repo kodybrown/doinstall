@@ -292,6 +292,8 @@ fn choices(siv: &mut Cursive) {
       "local-shortcuts",
       "shortcut-name",
       "start-menu-nested",
+      "windows-terminal-profile",
+      "windows-terminal-default",
       "desktop-dir",
       "start-menu-dir",
     ];
@@ -432,11 +434,18 @@ fn names_contains_builtin(name: &str) -> bool {
     "start-menu-nested",
     "desktop-dir",
     "start-menu-dir",
+    "windows-terminal-profile",
+    "windows-terminal-default",
+    "windows-terminal-fragments-dir",
+    "windows-terminal-settings-file",
   ]
   .contains(&name)
 }
 fn visible(package: &Package, name: &str) -> bool {
   match name {
+    "windows-terminal-profile" | "windows-terminal-default" => {
+      cfg!(windows) && package.runtime.windows_terminal.is_some()
+    }
     "add-to-path" => cfg!(windows) && package.runtime.path.is_none(),
     "desktop-shortcuts" | "desktop-dir" => package.runtime.shortcuts.iter().any(|s| s.desktop),
     "start-menu-shortcuts" | "start-menu-dir" => {
@@ -496,6 +505,12 @@ fn refresh_dependencies_with_path_check(siv: &mut Cursive, check_path: impl FnOn
   let options = state.options.clone();
   let path_policy = state.action.package().runtime.path.clone();
   let mut values = form_values(siv);
+  if !config::enabled(&values, "windows-terminal-profile") && !options.values.contains_key("windows-terminal-default") {
+    siv.call_on_name("windows-terminal-default", |view: &mut FocusRow| {
+      let _ = view.set_checked(false);
+    });
+    values.insert("windows-terminal-default".into(), false.into());
+  }
   if derived
     && let Ok(root) = config::path(&values, "install-dir")
     && let Some(parent) = root.parent()
@@ -527,6 +542,7 @@ fn refresh_dependencies_with_path_check(siv: &mut Cursive, check_path: impl FnOn
   for name in fields {
     let allowed = match name.as_str() {
       "add-to-path" => !already_on_path,
+      "windows-terminal-default" => config::enabled(&values, "windows-terminal-profile"),
       "bin-dir" => config::enabled(&values, "additional-command"),
       "desktop-dir" => config::enabled(&values, "desktop-shortcuts"),
       "start-menu-dir" | "start-menu-nested" => config::enabled(&values, "start-menu-shortcuts"),
@@ -938,6 +954,44 @@ mod tests {
       values,
     );
     (temp, siv, root)
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn terminal_default_checkbox_requires_registration_and_explicit_consent() {
+    let (_temp, mut base, _root) = fixture();
+    let mut action = base.user_data::<State>().unwrap().action.clone();
+    let Action::Install { package, .. } = &mut action else {
+      unreachable!()
+    };
+    package.runtime.windows_terminal = Some(
+      serde_json::from_value(
+        json!({"guid":"{3f7fefb3-6fe0-4ae3-9dfd-86c77f5ec1bb}","name":"Test","executable":"probe.exe"}),
+      )
+      .unwrap(),
+    );
+    package.runtime.values.insert("windows-terminal-profile".into(), true.into());
+    let values = config::default_values(package, &Options::default()).unwrap();
+    let mut siv = Cursive::new();
+    setup(&mut siv, action, Options::default(), values);
+    let mut runner = siv.runner(backend(Arc::new(AtomicUsize::new(100))));
+    runner.refresh();
+    assert_eq!(form_values(&mut runner)["windows-terminal-profile"], true);
+    assert_eq!(form_values(&mut runner)["windows-terminal-default"], false);
+    runner.focus_name("windows-terminal-default").unwrap();
+    runner.on_event(Event::Char(' '));
+    assert_eq!(form_values(&mut runner)["windows-terminal-default"], true);
+    runner.focus_name("windows-terminal-profile").unwrap();
+    runner.on_event(Event::Char(' '));
+    assert_eq!(form_values(&mut runner)["windows-terminal-default"], false);
+    assert!(!runner
+      .call_on_name("windows-terminal-default", |v: &mut FocusRow| v.is_enabled())
+      .unwrap());
+    runner.on_event(Event::Char(' '));
+    assert!(runner
+      .call_on_name("windows-terminal-default", |v: &mut FocusRow| v.is_enabled())
+      .unwrap());
+    assert_eq!(form_values(&mut runner)["windows-terminal-default"], false);
   }
 
   #[cfg(windows)]

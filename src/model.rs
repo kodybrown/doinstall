@@ -63,6 +63,8 @@ pub struct Runtime {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub path: Option<PathPolicy>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub windows_terminal: Option<WindowsTerminal>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
   pub validation: Option<Validation>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub preflight: Option<Preflight>,
@@ -251,6 +253,37 @@ pub struct Receipt {
   pub uninstalling: bool,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub current: Option<CurrentReceipt>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub windows_terminal: Option<WindowsTerminalReceipt>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WindowsTerminal {
+  pub guid: String,
+  pub name: String,
+  pub executable: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub icon: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct WindowsTerminalReceipt {
+  pub guid: String,
+  pub fragment: OwnedFile,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub fragment_previous_hash: Option<String>,
+  #[serde(default)]
+  pub defaults: BTreeMap<String, TerminalDefault>,
+  #[serde(default)]
+  pub backups: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalDefault {
+  pub previous: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

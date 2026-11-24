@@ -15,6 +15,25 @@ struct Fixture {
 }
 impl Fixture {
   #[cfg(windows)]
+  fn enable_terminal(&self, make_default: bool) -> (PathBuf, PathBuf, Vec<u8>) {
+    self.enable_current();
+    let fragments = self._temp.path().join("Terminal fragments");
+    let settings = self._temp.path().join("Terminal/settings.json");
+    fs::create_dir(settings.parent().unwrap()).unwrap();
+    let original =
+      b"\xef\xbb\xbf{\r\n  // user's choices\r\n  \"defaultProfile\": \"Old profile\",\r\n  \"unknown\": 1,\r\n}\r\n"
+        .to_vec();
+    fs::write(&settings, &original).unwrap();
+    self.configure(|p| {
+      p["runtime"]["windows-terminal"] = json!({"guid":"{3f7fefb3-6fe0-4ae3-9dfd-86c77f5ec1bb}","name":"Probe (DoInstall)","executable":"probe.exe","icon":"ms-appx:///ProfileIcons/pwsh.png"});
+      p["runtime"]["values"]["windows-terminal-profile"] = true.into();
+      p["runtime"]["values"]["windows-terminal-default"] = make_default.into();
+      p["runtime"]["values"]["windows-terminal-fragments-dir"] = fragments.to_string_lossy().into_owned().into();
+      p["runtime"]["values"]["windows-terminal-settings-file"] = settings.to_string_lossy().into_owned().into();
+    });
+    (fragments.join("probe.json"), settings, original)
+  }
+  #[cfg(windows)]
   fn enable_current(&self) {
     let output = Command::new(env!("CARGO_BIN_EXE_doinstall")).arg("--version").output().unwrap();
     let expected = String::from_utf8(output.stdout).unwrap().trim().to_owned();
@@ -89,6 +108,121 @@ impl Fixture {
     all.extend(args);
     self.run(&all)
   }
+}
+
+#[cfg(windows)]
+#[test]
+fn terminal_default_requires_registration_and_restores_an_absent_default() {
+  let f = Fixture::new();
+  let (_, settings, _) = f.enable_terminal(true);
+  assert!(!f.run(&["--set", "windows-terminal-profile=false"]).status.success());
+  assert!(!f.root.exists());
+  let original = "{\r\n  // settings without an explicit default\r\n  \"unknown\": 42,\r\n}\r\n";
+  fs::write(&settings, original).unwrap();
+  f.good(&[]);
+  assert!(fs::read_to_string(&settings).unwrap().contains("defaultProfile"));
+  assert!(f.uninstall(&[]).status.success());
+  assert_eq!(fs::read_to_string(&settings).unwrap(), original);
+}
+
+#[cfg(windows)]
+#[test]
+fn terminal_registration_is_repeatable_follows_current_and_keeps_settings_unchanged() {
+  let f = Fixture::new();
+  let (fragment, settings, original) = f.enable_terminal(false);
+  f.good(&[]);
+  let first = fs::read(&fragment).unwrap();
+  let data: Value = serde_json::from_slice(&first).unwrap();
+  assert_eq!(data["profiles"].as_array().unwrap().len(), 1);
+  assert!(data["profiles"][0]["commandline"]
+    .as_str()
+    .unwrap()
+    .contains("current\\probe.exe"));
+  assert_eq!(fs::read(&settings).unwrap(), original);
+  f.update("2.0.0");
+  f.good(&[]);
+  f.good(&[]);
+  assert_eq!(fs::read(&fragment).unwrap(), first);
+  assert_eq!(fs::read(&settings).unwrap(), original);
+  assert!(f.uninstall(&[]).status.success());
+  assert!(!fragment.exists());
+  assert_eq!(fs::read(&settings).unwrap(), original);
+}
+
+#[cfg(windows)]
+#[test]
+fn terminal_default_edit_is_backed_up_and_uninstall_restores_only_its_owned_setting() {
+  let f = Fixture::new();
+  let (fragment, settings, original) = f.enable_terminal(true);
+  f.good(&[]);
+  let guid = "{3f7fefb3-6fe0-4ae3-9dfd-86c77f5ec1bb}";
+  let expected = String::from_utf8(original.clone()).unwrap().replace("Old profile", guid);
+  assert_eq!(fs::read_to_string(&settings).unwrap(), expected);
+  let receipt = f.receipt();
+  let backups = receipt["windows-terminal"]["backups"].as_object().unwrap();
+  assert_eq!(backups.len(), 1);
+  assert_eq!(
+    fs::read(f.root.join("installer").join(backups.keys().next().unwrap())).unwrap(),
+    original
+  );
+  f.good(&[]);
+  assert_eq!(f.receipt()["windows-terminal"]["backups"].as_object().unwrap().len(), 1);
+  fs::write(&settings, expected.replace("\"unknown\": 1", "\"unknown\": 42")).unwrap();
+  assert!(f.uninstall(&[]).status.success());
+  assert!(!fragment.exists());
+  assert_eq!(
+    fs::read_to_string(&settings).unwrap(),
+    String::from_utf8(original)
+      .unwrap()
+      .replace("\"unknown\": 1", "\"unknown\": 42")
+  );
+}
+
+#[cfg(windows)]
+#[test]
+fn terminal_later_user_default_is_preserved_and_unchecked_options_skip_changes() {
+  let f = Fixture::new();
+  let (fragment, settings, _) = f.enable_terminal(true);
+  f.good(&[]);
+  let original_fragment = fs::read(&fragment).unwrap();
+  fs::write(&settings, "{ /* user */ \"defaultProfile\": \"User choice\" }").unwrap();
+  f.configure(|p| {
+    p["runtime"]["values"]["windows-terminal-default"] = false.into();
+    p["runtime"]["values"]["windows-terminal-profile"] = false.into();
+  });
+  f.good(&[]);
+  assert_eq!(fs::read(&fragment).unwrap(), original_fragment);
+  assert!(f.uninstall(&[]).status.success());
+  assert_eq!(
+    fs::read_to_string(&settings).unwrap(),
+    "{ /* user */ \"defaultProfile\": \"User choice\" }"
+  );
+}
+
+#[cfg(windows)]
+#[test]
+fn terminal_malformed_settings_and_modified_or_unowned_fragments_are_not_overwritten() {
+  let f = Fixture::new();
+  let (fragment, settings, original) = f.enable_terminal(true);
+  fs::create_dir_all(fragment.parent().unwrap()).unwrap();
+  fs::write(&fragment, "user-owned fragment").unwrap();
+  assert!(!f.run(&[]).status.success());
+  assert_eq!(fs::read_to_string(&fragment).unwrap(), "user-owned fragment");
+  assert_eq!(fs::read(&settings).unwrap(), original);
+  fs::remove_file(&fragment).unwrap();
+  fs::write(&settings, "{ invalid JSONC").unwrap();
+  assert!(!f.run(&[]).status.success());
+  assert!(f.root.join("current/probe.exe").is_file());
+  assert!(!f.root.join("installer/pending.yaml").exists());
+  assert_eq!(fs::read_to_string(&settings).unwrap(), "{ invalid JSONC");
+  fs::write(&settings, &original).unwrap();
+  f.good(&[]);
+  let owned = fs::read(&fragment).unwrap();
+  fs::write(&fragment, "user edit").unwrap();
+  assert!(!f.uninstall(&[]).status.success());
+  assert!(f.root.join("current/probe.exe").is_file());
+  fs::write(&fragment, owned).unwrap();
+  assert!(f.uninstall(&[]).status.success());
 }
 
 #[cfg(windows)]

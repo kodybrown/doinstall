@@ -465,6 +465,9 @@ fn install_payload(config_file: &Path, package: Package, options: &Options) -> R
       }
     }
     let receipt = old.get_or_insert_with(|| pending.clone());
+    if pending.windows_terminal.is_some() {
+      receipt.windows_terminal = pending.windows_terminal.clone();
+    }
     receipt.launchers = owned;
     receipt.builds.extend(pending.builds);
     for setting in &pending.settings {
@@ -609,6 +612,7 @@ fn install_payload(config_file: &Path, package: Package, options: &Options) -> R
       name: a.name.clone(),
       target: id.clone(),
     }),
+    windows_terminal: old.as_ref().and_then(|r| r.windows_terminal.clone()),
   };
   for directory in prepared.iter().filter_map(|p| p.shortcut_directory.as_ref()) {
     let name = as_string(directory);
@@ -768,6 +772,7 @@ fn install_payload(config_file: &Path, package: Package, options: &Options) -> R
     receipt.managed_files = workflow.complete()?;
   }
   console::checkpoint("Finalizing installation...", false)?;
+  let terminal_result = crate::windows_terminal::apply(&root, &package, &mut receipt);
   let path_result = crate::system_path::apply(&root, &package, options);
   if package.runtime.path.is_none() && config::enabled(&receipt.values, "add-to-path") {
     let _path_lock = lock(&std::env::temp_dir().join("dotask-user-path"))?;
@@ -804,6 +809,13 @@ fn install_payload(config_file: &Path, package: Package, options: &Options) -> R
     root.display(),
     id
   ));
+  if let Err(error) = terminal_result {
+    if let Err(path_error) = path_result {
+      anyhow::bail!("Application installed and validated; Windows Terminal setup is incomplete: {error:#}. PATH setup is incomplete: {path_error:#}");
+    }
+    return Err(error)
+      .context("Application installed and validated; Windows Terminal setup is incomplete. Rerun setup to retry.");
+  }
   path_result.context(
     "Application installed and validated; PATH setup is incomplete. Rerun the installer to retry PATH setup.",
   )?;
@@ -898,10 +910,12 @@ pub fn uninstall(root: &Path, options: &Options) -> Result<()> {
   }
   // Once removal starts, finish or leave the existing retry journal on failure.
   // UI cancellation is honored only before this first destructive write.
+  crate::windows_terminal::preflight_remove(root, &receipt)?;
   console::checkpoint("Removing owned commands, shortcuts, and builds...", true)?;
   receipt.uninstalling = true;
   files::write_yaml(&management.join("installation.yaml"), &receipt)?;
   crate::current::ensure_not_running(root)?;
+  crate::windows_terminal::remove(root, &mut receipt)?;
   crate::current::remove(root, &receipt)?;
   for launcher in &receipt.launchers {
     if fs::symlink_metadata(&launcher.path).is_ok() {

@@ -569,6 +569,62 @@ Matching MSI products are identified with manual Windows Settings instructions.
 Interactive use confirms coexistence; unattended use keeps them with a warning.
 No MSI uninstall or machine installation modification is performed.
 
+### Windows Terminal profiles
+
+Windows packages using `current` activation can declare an optional Terminal
+profile. Keep its GUID stable across versions:
+
+```yaml
+runtime:
+  windows-terminal:
+    guid: '{3f7fefb3-6fe0-4ae3-9dfd-86c77f5ec1bb}'
+    name: PowerShell (DoInstall)
+    executable: pwsh.exe
+    icon: ms-appx:///ProfileIcons/pwsh.png
+  defaults:
+    common:
+      windows-terminal-profile: true
+      windows-terminal-default: false
+```
+
+The form and plain prompts offer separate registration and default-profile
+choices. Making a profile the default requires registration; the form disables
+and clears that choice when registration is unchecked. Unchecking an option
+skips that action and preserves previously configured integration.
+
+Registration writes one receipt-owned UTF-8 JSON fragment under the current
+user's native Local AppData `Microsoft/Windows Terminal/Fragments/DoInstall/`,
+named `<application-id>.json`. Its quoted command line follows `current`.
+An icon can use a Terminal `ms-appx:///` resource or a payload-relative image.
+Registration alone does not rewrite Terminal settings. Existing modified or
+unowned fragments are refused. See Microsoft's [fragment contract](https://learn.microsoft.com/en-us/windows/terminal/json-fragment-extensions).
+
+The separate default option edits only the top-level `defaultProfile` property
+in an existing settings file. Discovery selects Stable, then Preview, then the
+unpackaged distribution. If none exists, launch Terminal once before choosing
+this option. Custom/portable locations can be supplied explicitly with
+`--set windows-terminal-settings-file=ABSOLUTE_FILE`; override the fragment
+directory with `--set windows-terminal-fragments-dir=ABSOLUTE_DIRECTORY`.
+Portable Terminal's own fragment-discovery policy still applies.
+
+JSONC comments, trailing commas, UTF-8 BOMs, newline style and unrelated settings
+are preserved. Ambiguous duplicate defaults, invalid JSONC and concurrent edits
+fail without replacing the settings document. Original settings are backed up
+under `installer/windows-terminal-backup-<sha256>.jsonc`. Ownership and intended
+edits are journaled before writes so retry can complete interrupted setup.
+An integration error leaves the validated application installed with a separate
+diagnostic. No downloaded application is elevated to edit Terminal settings.
+
+Uninstall removes the unchanged owned fragment and backups. It restores each
+previous default only when that settings file still selects the managed GUID;
+later user default choices and unrelated settings remain. Modified owned files
+block cleanup. Win+X and Windows' default terminal application setting are not
+changed; `defaultProfile` is a separate [Terminal startup preference](https://learn.microsoft.com/en-us/windows/terminal/customize-settings/startup).
+
+Disposable acceptance must either pass `--set windows-terminal-profile=false`
+or explicitly redirect both Terminal paths to temporary fixtures. PATH and
+shortcut overrides remain necessary independently.
+
 ### Packaging online installers and delivery
 
 The builder packages the engine and unresolved recipe without downloading the

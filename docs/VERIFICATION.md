@@ -74,3 +74,36 @@ uninstall removed the disposable shortcut, junction and executables, preserving
 configuration. Both persistent user and system PATH strings and registry types
 were unchanged against the follow-up baseline. Live UAC/system PATH writes and
 native other-platform checks remain unexecuted.
+
+## Windows Terminal integration (Windows x64, 2026-11-24)
+
+Commands run:
+
+```powershell
+.\build.cmd verify --test workflow --filter terminal_
+.\build.cmd verify
+```
+
+The focused gate passed six relevant integration/presentation checks; after the
+additional consent and absent-default cases, the full gate passed all 203 test
+executions plus formatting, strict Clippy, binary inspection, shim verification
+and whitespace. Tests exercise registration-only byte preservation, repeats and
+updates, backups, comment/BOM/CRLF preservation, default restoration including an
+initially absent property, later user choices, malformed/ambiguous JSONC, refusal
+of unowned/modified fragments, and the form's dependent default checkbox.
+
+The consumer's verify/create-installer tasks passed. The rebuilt standalone
+installed official PowerShell 7.7.0 with explicit disposable installation, Start
+Menu, fragment and settings paths and persistent PATH disabled. Inspection found
+one profile with its stable GUID, quoted current command and Terminal's PowerShell
+icon. The settings differed only in defaultProfile; the original backup matched
+exactly. A repeat through the actual themed form showed profile registration
+checked and default selection unchecked and completed using the same verified
+application build. Retained uninstall removed the fragment and shortcut and
+restored the fixture settings byte-for-byte.
+
+Read-only baselines confirmed no changes to live Terminal settings/fragments,
+the active PowerShell receipt/executable, or persistent user/system PATH values
+and registry types. Terminal's own live profile reload/launch, live UAC/system
+PATH writes and native non-Windows execution were not exercised. Win+X and the
+OS terminal-host setting were outside the change.

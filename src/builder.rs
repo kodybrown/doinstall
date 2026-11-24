@@ -21,6 +21,7 @@ mod source;
 mod system_path;
 mod tool_version;
 mod user_path;
+mod windows_terminal;
 mod workflow;
 use anyhow::{bail, ensure, Context, Result};
 use std::path::PathBuf;

@@ -16,6 +16,7 @@ mod terminal;
 mod tool_version;
 mod tui;
 mod user_path;
+mod windows_terminal;
 mod workflow;
 
 use anyhow::{ensure, Context, Result};

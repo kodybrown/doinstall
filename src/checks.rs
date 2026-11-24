@@ -9,6 +9,7 @@ use std::{
 };
 
 pub fn validate(package: &Package) -> Result<()> {
+  crate::windows_terminal::validate(package)?;
   for relative in &package.runtime.preserve_files {
     let path = files::relative(relative)?;
     ensure!(
@@ -217,6 +218,20 @@ pub fn user_program_files() -> Result<String> {
 }
 
 pub fn validate_files(package: &Package, directory: &Path) -> Result<()> {
+  if let Some(policy) = &package.runtime.windows_terminal {
+    ensure!(
+      directory.join(files::relative(&policy.executable)?).is_file(),
+      "Missing Windows Terminal executable"
+    );
+    if let Some(icon) = &policy.icon
+      && !icon.starts_with("ms-appx:///")
+    {
+      ensure!(
+        directory.join(files::relative(icon)?).is_file(),
+        "Missing Windows Terminal profile icon"
+      );
+    }
+  }
   if let Some(validation) = &package.runtime.validation {
     for relative in &validation.required_files {
       let path = directory.join(files::relative(relative)?);
