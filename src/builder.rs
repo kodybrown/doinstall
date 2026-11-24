@@ -2,8 +2,11 @@
 #![allow(dead_code)]
 mod binary;
 mod build_info;
+mod checks;
 mod config;
 mod console;
+mod current;
+mod delivery;
 mod engine;
 mod files;
 mod host;
@@ -14,6 +17,8 @@ mod package;
 mod packaging;
 mod self_extract;
 mod settings_files;
+mod source;
+mod system_path;
 mod tool_version;
 mod user_path;
 mod workflow;
@@ -67,6 +72,7 @@ fn run() -> Result<()> {
   let mut result_file = None;
   let mut self_extracting = false;
   let mut launcher_template = None;
+  let mut distribution = None;
   while let Some(argument) = arguments.next() {
     match argument.as_str() {
       "--installer" => {
@@ -86,6 +92,10 @@ fn run() -> Result<()> {
         ensure!(result_file.is_none(), "Duplicate --result-file");
         result_file = Some(PathBuf::from(config::argument_value(&mut arguments, &argument)?));
       }
+      "--distribution-dir" => {
+        ensure!(distribution.is_none(), "Duplicate --distribution-dir");
+        distribution = Some(PathBuf::from(config::argument_value(&mut arguments, &argument)?));
+      }
       "--self-extracting" => {
         ensure!(!self_extracting, "Duplicate --self-extracting");
         self_extracting = true;
@@ -96,7 +106,7 @@ fn run() -> Result<()> {
       }
       "--help" | "-h" => {
         println!(
-                    "doinstall-builder --installer FILE --config FILE (--output NEW_DIRECTORY | --output-parent DIRECTORY)\n  --output-parent DIRECTORY  Derive directory from application build metadata\n  --self-extracting          Publish one ZIP self-extracting launcher\n  --launcher-template FILE   Precompiled target launcher (default: beside builder)\n  --result-file FILE         Write absolute FilePath as JSON outside the package\n  --print-tool-paths         Used alone: report real adjacent Installer/LauncherTemplate paths as JSON\nPaths resolve from the current directory; payload resolves from the YAML.\nThe result file parent must exist. Distribute the complete package or its self-extracting launcher, without the builder."
+                    "doinstall-builder --installer FILE --config FILE (--output NEW_DIRECTORY | --output-parent DIRECTORY)\n  --output-parent DIRECTORY  Derive directory from application build metadata\n  --distribution-dir DIR    Deliver the complete package and checksums to DIR\n  --self-extracting          Publish one ZIP self-extracting launcher\n  --launcher-template FILE   Precompiled target launcher (default: beside builder)\n  --result-file FILE         Write absolute FilePath as JSON outside the package\n  --print-tool-paths         Used alone: report real adjacent Installer/LauncherTemplate paths as JSON\nPaths resolve from the current directory; payload resolves from the YAML.\nThe result file parent must exist. Distribute the complete package or its self-extracting launcher, without the builder."
                 );
         return Ok(());
       }
@@ -109,6 +119,17 @@ fn run() -> Result<()> {
   let config = files::absolute(&config.context("--config is required")?, &cwd)?;
   let output = files::absolute(&output.context("--output or --output-parent is required")?, &cwd)?;
   let result_file = result_file.map(|path| files::absolute(&path, &cwd)).transpose()?;
+  let distribution = distribution.map(|path| files::absolute(&path, &cwd)).transpose()?;
+  if let Some(directory) = &distribution {
+    ensure!(
+      !files::overlaps(directory, &config) && !files::overlaps(directory, &installer),
+      "Delivery overlaps builder inputs"
+    );
+    ensure!(
+      result_file.as_ref().is_none_or(|r| !files::overlaps(r, directory)),
+      "Result file must stay outside delivery"
+    );
+  }
   ensure!(
     self_extracting || launcher_template.is_none(),
     "--launcher-template requires --self-extracting"
@@ -126,6 +147,11 @@ fn run() -> Result<()> {
     None
   };
   let artifact = package::package(&config, &output, named, &installer, result_file.as_deref(), template.as_deref())?;
+  let artifact = if let Some(directory) = &distribution {
+    delivery::publish(&artifact, &config, directory)?
+  } else {
+    artifact
+  };
   if let Some(result) = result_file {
     files::write_atomic(&result, &serde_json::to_vec(&serde_json::json!({"FilePath":artifact}))?).with_context(
       || {

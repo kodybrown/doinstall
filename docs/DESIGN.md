@@ -155,9 +155,18 @@ otherwise unsafe-to-remove builds and report them. Without pruning, retain older
 builds. Installations from previous formats are unsupported; do not import them
 or adopt their directories and launchers.
 
-### Rollback is deferred
+### Optional current activation
 
-Do not implement `--rollback` or `--set-version` in the initial feature. Retaining
+Windows x64 packages can opt into a receipt-owned `current` junction. This mode
+uses the same immutable builds, inventories and pending-installation recovery;
+its commands and shortcuts follow the selected directory. A separate junction
+journal covers switching, interruption and failed executable validation. Valid
+manual selection of an owned build requires confirmation before replacement.
+The configuration and online-source contract is defined in INSTALLATION.md.
+
+### General rollback is deferred
+
+No general `--rollback` or `--set-version` command is implemented. Retaining
 a previous build does not promise that it can safely be reactivated. The reasons
 to defer are:
 

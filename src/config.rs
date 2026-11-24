@@ -24,6 +24,8 @@ pub struct Options {
   pub values: BTreeMap<String, Value>,
   pub help: bool,
   pub terminal: TerminalOptions,
+  /// In-process freeze after an online recipe's choices; never a CLI input.
+  pub resolved_values: Option<BTreeMap<String, Value>>,
 }
 
 /// Session-only presentation preferences, never installer inputs or receipt data.
@@ -186,6 +188,7 @@ pub fn builtins() -> Result<BTreeMap<String, String>> {
     ("local-app-data".into(), local),
     ("config-home".into(), config),
     ("app-data".into(), app_data),
+    ("user-program-files".into(), crate::checks::user_program_files()?),
   ]))
 }
 
@@ -230,7 +233,10 @@ pub fn expand_input(input: &Input, value: &str, values: &BTreeMap<String, Value>
 pub fn validate(package: &Package) -> Result<()> {
   ensure!(package.schema == 1, "Unsupported schema: {}", package.schema);
   files::name(&package.application.id)?;
-  crate::build_info::version_component(&package.application.version).map_err(anyhow::Error::msg)?;
+  crate::checks::validate(package)?;
+  if !package.application.version.is_empty() {
+    crate::build_info::version_component(&package.application.version).map_err(anyhow::Error::msg)?;
+  }
   if let Some(build) = &package.application.build {
     crate::build_info::Stamp::parse(&build.stamp).map_err(anyhow::Error::msg)?;
     if let Some(commit) = &build.commit {
@@ -359,6 +365,9 @@ pub fn standard_inputs() -> BTreeMap<String, Input> {
   result
 }
 pub fn resolve(package: &Package, options: &Options) -> Result<BTreeMap<String, Value>> {
+  if let Some(values) = &options.resolved_values {
+    return Ok(values.clone());
+  }
   resolve_with_io(
     package,
     options,
@@ -443,6 +452,9 @@ pub fn default_values(package: &Package, options: &Options) -> Result<BTreeMap<S
     values.extend(profile.values.clone());
   }
   values.extend(package.runtime.values.clone());
+  if package.runtime.path.is_some() {
+    values.insert("add-to-path".into(), false.into());
+  }
   values.extend(options.values.clone());
   if options.values.contains_key("bin-dir") && !options.values.contains_key("additional-command") {
     values.insert("additional-command".into(), true.into());
@@ -497,7 +509,7 @@ fn resolve_with_io(
           && package.runtime.shortcuts.iter().any(|s| s.name.contains("${shortcut-name}"))
       }
       "bin-dir" => enabled(&values, "additional-command"),
-      "add-to-path" => cfg!(windows),
+      "add-to-path" => cfg!(windows) && package.runtime.path.is_none(),
       "confirm-install" => false,
       _ => true,
     };

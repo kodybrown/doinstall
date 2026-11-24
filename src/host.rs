@@ -7,6 +7,22 @@ use anyhow::{ensure, Context, Result};
 use std::collections::BTreeMap;
 
 pub(crate) fn validate(package: &Package) -> Result<()> {
+  #[cfg(windows)]
+  if package.source.is_some() || package.runtime.activation.is_some() {
+    use windows::Win32::System::{
+      SystemInformation::{IMAGE_FILE_MACHINE, IMAGE_FILE_MACHINE_AMD64},
+      Threading::{GetCurrentProcess, IsWow64Process2},
+    };
+    let mut process = IMAGE_FILE_MACHINE::default();
+    let mut native = IMAGE_FILE_MACHINE::default();
+    unsafe {
+      IsWow64Process2(GetCurrentProcess(), &mut process, Some(&mut native))?;
+    }
+    ensure!(
+      native == IMAGE_FILE_MACHINE_AMD64 && package.architecture == "x64",
+      "Online/current installation currently requires native Windows x64"
+    );
+  }
   ensure!(
     package.platform == config::platform() && package.architecture == config::architecture(),
     "Package targets {}-{}; engine is {}-{}",

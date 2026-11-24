@@ -66,7 +66,7 @@ pub(crate) fn lock(root: &Path) -> Result<fs::File> {
   file.try_lock().context("Another installer is using this location")?;
   Ok(file)
 }
-fn load_receipt(root: &Path) -> Result<Receipt> {
+pub(crate) fn load_receipt(root: &Path) -> Result<Receipt> {
   let path = root.join("installer/installation.yaml");
   files::safe_path(&path)?;
   let receipt: Receipt = files::read_yaml(&path)?;
@@ -85,7 +85,7 @@ fn load_receipt(root: &Path) -> Result<Receipt> {
   );
   Ok(receipt)
 }
-fn read_build(root: &Path, id: &str, expected: &str, allow_missing: bool) -> Result<BuildReceipt> {
+pub(crate) fn read_build(root: &Path, id: &str, expected: &str, allow_missing: bool) -> Result<BuildReceipt> {
   files::name(id)?;
   let directory = root.join("app").join(id);
   files::safe_path(&directory)?;
@@ -107,6 +107,10 @@ fn read_build(root: &Path, id: &str, expected: &str, allow_missing: bool) -> Res
     let path = directory.join(rel);
     files::safe_path(&path)?;
     if allow_missing && !path.exists() {
+      continue;
+    }
+    if receipt.preserve_files.iter().any(|p| p.eq_ignore_ascii_case(rel)) {
+      ensure!(!path.exists() || path.is_file(), "Mutable configuration is not a file");
       continue;
     }
     ensure!(
@@ -135,6 +139,9 @@ fn remove_build(root: &Path, id: &str, expected: &str, allow_missing: bool) -> R
   #[cfg(windows)]
   if !allow_missing {
     for rel in receipt.files.keys() {
+      if receipt.preserve_files.iter().any(|p| p.eq_ignore_ascii_case(rel)) {
+        continue;
+      }
       let path = directory.join(rel);
       fs::OpenOptions::new()
         .write(true)
@@ -144,6 +151,10 @@ fn remove_build(root: &Path, id: &str, expected: &str, allow_missing: bool) -> R
   }
   for rel in receipt.files.keys() {
     let path = directory.join(rel);
+    if receipt.preserve_files.iter().any(|p| p.eq_ignore_ascii_case(rel)) && path.exists() {
+      console::diagnostic(&format!("Retained user configuration: {}", path.display()));
+      continue;
+    }
     if path.exists() {
       fs::remove_file(path)?;
     }
@@ -213,9 +224,36 @@ pub(crate) fn verify_entries(package: &Package, payload: &Path) -> Result<()> {
   }
   crate::workflow::validate_entries(package, payload)?;
   crate::settings_files::validate_sources(package, payload)?;
+  crate::checks::validate_files(package, payload)?;
   Ok(())
 }
 pub fn install(config_file: &Path, package: Package, options: &Options) -> Result<()> {
+  config::validate(&package)?;
+  if package.runtime.path.is_some()
+    && let Some(value) = options.values.get("add-to-path")
+  {
+    ensure!(
+      value == false || value == "false",
+      "runtime.path replaces add-to-path; false is accepted as an explicit opt-out"
+    );
+  }
+  if package.source.is_some() {
+    if options.validate {
+      println!(
+        "Valid online installer recipe: {} (release resolution and download occur at installation time)",
+        package.application.name
+      );
+      return Ok(());
+    }
+    crate::host::validate(&package)?;
+    let mut frozen = options.clone();
+    frozen.resolved_values = Some(config::resolve(&package, options)?);
+    let acquired = crate::source::acquire(config_file, package, &frozen)?;
+    return install_payload(config_file, acquired.package, &frozen);
+  }
+  install_payload(config_file, package, options)
+}
+fn install_payload(config_file: &Path, package: Package, options: &Options) -> Result<()> {
   console::checkpoint("Checking package and installation settings...", true)?;
   let interactive = options.prompts(&package)?;
   // Included tools write ordinary process streams; keep them outside the dialog
@@ -315,16 +353,25 @@ pub fn install(config_file: &Path, package: Package, options: &Options) -> Resul
     );
     return Ok(());
   }
+  crate::checks::preflight(&package, options)?;
   if interactive {
     console::settings()?;
     console::message(&format!("Application directory: {}", root.display()));
     if additional {
       console::message(&format!("Additional command directory: {}", bin.display()));
     }
-    console::message(&format!(
-      "Add command directory to user PATH: {}",
-      config::enabled(&values, "add-to-path")
-    ));
+    if let Some(policy) = &package.runtime.path {
+      console::message(&format!(
+        "PATH policy: {} PATH, {}",
+        policy.scope,
+        config::expand(&policy.directory, &values)?
+      ));
+    } else {
+      console::message(&format!(
+        "Add command directory to user PATH: {}",
+        config::enabled(&values, "add-to-path")
+      ));
+    }
     println!();
     let input = package
       .runtime
@@ -378,7 +425,11 @@ pub fn install(config_file: &Path, package: Package, options: &Options) -> Resul
       files::verify_file(&management.join("installer.yaml"), &receipt.config_hash)?;
     }
   }
+  if let Some(receipt) = &mut old {
+    crate::current::reconcile(&root, receipt, &package, options)?;
+  }
   let pending_path = management.join("pending.yaml");
+  let recovering = pending_path.exists();
   let pending: Option<Receipt> = if pending_path.exists() {
     Some(files::read_yaml(&pending_path)?)
   } else {
@@ -446,6 +497,7 @@ pub fn install(config_file: &Path, package: Package, options: &Options) -> Resul
       }
     }
   }
+  crate::current::preflight(&root, &package, old.as_ref())?;
   for item in &prepared {
     if fs::symlink_metadata(&item.destination).is_ok() {
       ensure!(
@@ -480,6 +532,7 @@ pub fn install(config_file: &Path, package: Package, options: &Options) -> Resul
   // From the first destination write through receipt finalization, complete the
   // operation rather than introducing orphan builds or mixed activation on Cancel.
   console::checkpoint("Installing application files...", true)?;
+  crate::checks::validate_execution(&package, &payload)?;
   fs::create_dir_all(&management)?;
   fs::create_dir_all(root.join("app"))?;
   let build_receipt = BuildReceipt {
@@ -488,8 +541,13 @@ pub fn install(config_file: &Path, package: Package, options: &Options) -> Resul
     build: id.clone(),
     files: inventory.clone(),
     config_hash: config_hash.clone(),
+    preserve_files: package.runtime.preserve_files.clone(),
   };
   let mut builds = old.as_ref().map(|r| r.builds.clone()).unwrap_or_default();
+  if directory.is_dir() && !builds.contains_key(&id) && fs::read_dir(&directory)?.next().transpose()?.is_none() {
+    files::safe_path(&directory)?;
+    fs::remove_dir(&directory)?;
+  }
   if directory.exists() {
     let expected = builds.get(&id).context("Existing build is not owned")?;
     let existing = read_build(&root, &id, expected, false)?;
@@ -501,6 +559,17 @@ pub fn install(config_file: &Path, package: Package, options: &Options) -> Resul
   } else {
     let stage = tempfile::Builder::new().prefix("staging-").tempdir_in(root.join("app"))?;
     files::copy_payload(&payload, stage.path(), &inventory)?;
+    if let Some(old) = &old {
+      for relative in &package.runtime.preserve_files {
+        let source = root.join("app").join(&old.active).join(relative);
+        files::safe_path(&source)?;
+        if source.is_file() {
+          let target = stage.path().join(relative);
+          fs::create_dir_all(target.parent().unwrap())?;
+          fs::copy(&source, target)?;
+        }
+      }
+    }
     files::write_atomic(&stage.path().join("installer.yaml"), yaml.as_bytes())?;
     files::write_yaml(&stage.path().join("installation.yaml"), &build_receipt)?;
     fs::rename(stage.path(), &directory)?;
@@ -536,6 +605,10 @@ pub fn install(config_file: &Path, package: Package, options: &Options) -> Resul
     config_hash,
     uninstalling: false,
     managed_files: old.as_ref().map(|r| r.managed_files.clone()).unwrap_or_default(),
+    current: package.runtime.activation.as_ref().map(|a| CurrentReceipt {
+      name: a.name.clone(),
+      target: id.clone(),
+    }),
   };
   for directory in prepared.iter().filter_map(|p| p.shortcut_directory.as_ref()) {
     let name = as_string(directory);
@@ -557,8 +630,11 @@ pub fn install(config_file: &Path, package: Package, options: &Options) -> Resul
   if !management.join("installation.yaml").exists() {
     files::write_yaml(&management.join("installation.yaml"), &receipt)?;
   }
-  files::write_atomic(&management.join(engine_name()), &fs::read(&engine)?)?;
-  fs::set_permissions(management.join(engine_name()), fs::metadata(&engine)?.permissions())?;
+  let installed_engine = management.join(engine_name());
+  if !installed_engine.is_file() || files::file_hash(&installed_engine)? != receipt.engine_hash {
+    files::write_atomic(&installed_engine, &fs::read(&engine)?)?;
+    fs::set_permissions(installed_engine, fs::metadata(&engine)?.permissions())?;
+  }
   files::write_atomic(&management.join("installer.yaml"), yaml.as_bytes())?;
   for file in &initialized_settings {
     if crate::settings_files::initialize(file)? {
@@ -586,7 +662,89 @@ pub fn install(config_file: &Path, package: Package, options: &Options) -> Resul
       &package.runtime.lifecycle.before_activate,
     )?;
   }
-  receipt.launchers = launchers::apply(&prepared, &old.map(|r| r.launchers).unwrap_or_default())
+  if let Err(error) = crate::current::activate(
+    &root,
+    &package,
+    &receipt,
+    old.as_ref().and_then(|r| r.current.as_ref()),
+    recovering,
+  ) {
+    if error.is::<crate::current::RevertedValidation>() {
+      if let Some(previous) = old.as_ref().filter(|_| !recovering || receipt.previous.is_some()) {
+        let mut restored = previous.clone();
+        let selected = if recovering {
+          receipt.previous.as_ref().unwrap()
+        } else {
+          &previous.active
+        };
+        let old_config_path = root.join("app").join(selected).join("installer.yaml");
+        let old_yaml = fs::read(&old_config_path)?;
+        let old_package: Package = files::read_yaml(&old_config_path)?;
+        let stage = files::temporary()?;
+        let old_prepared = launchers::prepare(
+          &old_package,
+          &root,
+          &root.join("app").join(selected),
+          &restored.values,
+          stage.path(),
+        )?;
+        restored.launchers = launchers::apply(&old_prepared, &restored.launchers)?;
+        restored.active = selected.clone();
+        restored.current = old_package.runtime.activation.as_ref().map(|a| CurrentReceipt {
+          name: a.name.clone(),
+          target: selected.clone(),
+        });
+        restored.builds = receipt.builds.clone();
+        restored.engine_hash = receipt.engine_hash.clone();
+        restored.config_hash = files::hash(&old_yaml);
+        files::write_atomic(&management.join("installer.yaml"), &old_yaml)?;
+        files::write_yaml(&management.join("installation.yaml"), &restored)?;
+        fs::remove_file(&pending_path)?;
+      } else {
+        // No successful installation existed. Use the same receipt-safe cleanup
+        // as uninstall, including running-installer handling and mutable files.
+        // Unchanged bundled defaults are still installer-owned on this first
+        // attempt. Retaining them would turn a failed fresh install into an
+        // unrecognized nonempty root. Application-written changes stay intact.
+        for (build, expected) in &receipt.builds {
+          let record = read_build(&root, build, expected, false)?;
+          for relative in &record.preserve_files {
+            if let Some((relative, original)) =
+              record.files.iter().find(|(name, _)| name.eq_ignore_ascii_case(relative))
+            {
+              let path = root.join("app").join(build).join(relative);
+              if path.is_file() && files::file_hash(&path)? == original.sha256 {
+                #[cfg(windows)]
+                {
+                  let mut permissions = fs::metadata(&path)?.permissions();
+                  if permissions.readonly() {
+                    // Windows-only: clear FILE_ATTRIBUTE_READONLY, not Unix mode bits.
+                    #[allow(clippy::permissions_set_readonly_false)]
+                    permissions.set_readonly(false);
+                    fs::set_permissions(&path, permissions)?;
+                  }
+                }
+                fs::remove_file(&path)?;
+              }
+            }
+          }
+        }
+        fs::remove_file(&pending_path)?;
+        drop(_launcher_locks);
+        drop(_settings_locks);
+        drop(_root_lock);
+        uninstall(
+          &root,
+          &Options {
+            interactive: Some(false),
+            ..Options::default()
+          },
+        )?;
+      }
+    }
+    return Err(error);
+  }
+  receipt.launchers = launchers::apply(&prepared, &old.as_ref().map(|r| r.launchers.clone()).unwrap_or_default())
     .context("Activate command launchers and shortcuts")?;
   receipt.shortcut_directories.retain(|name| {
     prepared
@@ -610,7 +768,8 @@ pub fn install(config_file: &Path, package: Package, options: &Options) -> Resul
     receipt.managed_files = workflow.complete()?;
   }
   console::checkpoint("Finalizing installation...", false)?;
-  if config::enabled(&receipt.values, "add-to-path") {
+  let path_result = crate::system_path::apply(&root, &package, options);
+  if package.runtime.path.is_none() && config::enabled(&receipt.values, "add-to-path") {
     let _path_lock = lock(&std::env::temp_dir().join("dotask-user-path"))?;
     if user_path::add(&bin)? {
       console::message(&format!(
@@ -645,6 +804,9 @@ pub fn install(config_file: &Path, package: Package, options: &Options) -> Resul
     root.display(),
     id
   ));
+  path_result.context(
+    "Application installed and validated; PATH setup is incomplete. Rerun the installer to retry PATH setup.",
+  )?;
   Ok(())
 }
 
@@ -661,6 +823,10 @@ pub fn uninstall(root: &Path, options: &Options) -> Result<()> {
     "Installation is incomplete; retry its original installer before uninstalling"
   );
   let mut receipt = load_receipt(root)?;
+  ensure!(
+    !management.join("current-pending.yaml").exists(),
+    "Current activation is incomplete; retry the original installer first"
+  );
   let installed: Package = files::read_yaml(&management.join("installer.yaml"))?;
   ensure!(installed.runtime.lifecycle.is_empty(), "Lifecycle-managed installations require an explicit service/configuration cleanup workflow before uninstall. Persistent data and system packages are retained.");
   let _launcher_locks = lock_launcher_directories(root, receipt.launchers.iter().map(|l| PathBuf::from(&l.path)))?;
@@ -681,6 +847,13 @@ pub fn uninstall(root: &Path, options: &Options) -> Result<()> {
     let record = read_build(root, build, expected, receipt.uninstalling)?;
     #[cfg(windows)]
     for path in record.files.keys().map(|p| root.join("app").join(build).join(p)) {
+      let relative = path
+        .strip_prefix(root.join("app").join(build))?
+        .to_string_lossy()
+        .replace('\\', "/");
+      if record.preserve_files.iter().any(|p| p.eq_ignore_ascii_case(&relative)) {
+        continue;
+      }
       if path.exists() {
         fs::OpenOptions::new()
           .write(true)
@@ -728,6 +901,8 @@ pub fn uninstall(root: &Path, options: &Options) -> Result<()> {
   console::checkpoint("Removing owned commands, shortcuts, and builds...", true)?;
   receipt.uninstalling = true;
   files::write_yaml(&management.join("installation.yaml"), &receipt)?;
+  crate::current::ensure_not_running(root)?;
+  crate::current::remove(root, &receipt)?;
   for launcher in &receipt.launchers {
     if fs::symlink_metadata(&launcher.path).is_ok() {
       fs::remove_file(&launcher.path)?;

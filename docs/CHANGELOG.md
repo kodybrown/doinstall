@@ -940,3 +940,32 @@
 - Verification: Windows focused installation-root verification passed all three
   tests, formatting, strict all-target Clippy, executable inspection, shim integrity,
   and Git whitespace. Incomplete selector arguments were rejected before execution.
+
+### 2026-11-24 Add online ZIP installation and managed current activation
+
+- Prepare the explicitly requested 0.3.0 version while preserving existing Cargo
+  dependency selections. Add Windows x64 GitHub release sources with exact asset
+  matching, SHA-256 verification/fallback, bounded downloads/extraction, pinned
+  recovery metadata, verified installed-payload reuse, and offline validation.
+- Add receipt-owned current junctions to the existing versioned-build layout.
+  Commands/shortcuts follow the selected build; validate before and after activation,
+  recover interrupted switches, restore failed activation, and confirm manual
+  selection changes. Preserve explicit configuration/profile files across updates
+  and removal without weakening ordinary immutable-file checks. Clean unchanged
+  bundled defaults after failed first activation while retaining application edits.
+- Configure user/system PATH scope independently, deduplicate and order the managed
+  current directory before command providers, preserve registry types/references,
+  and elevate only an access-denied system PATH update. A failed PATH operation
+  leaves the validated application with a separate setup diagnostic. CLI
+  add-to-path=false disables all PATH writes during disposable acceptance.
+- Package unresolved online recipes as standalone launchers without downloading
+  the application. Add guarded distribution delivery with ownership, checksums,
+  complete package inventory, and preservation of unrelated or modified files.
+  Include output filenames in online package identity and refuse unexpected staging
+  files when reusing a package.
+- Verification: the full source gate passed all 188 test executions. Build,
+  focused current/online regressions, strict Clippy, format,
+  executable/shim inspection, and disposable PowerShell 7.7.0 install/repeat/
+  retained-installer/uninstall acceptance passed on Windows x64. Both persistent
+  PATH values remained unchanged. See docs/VERIFICATION.md for commands and the
+  deliberately unexecuted live elevation/system PATH and other-platform acceptance.

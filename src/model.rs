@@ -8,7 +8,12 @@ pub struct Package {
   pub application: Application,
   pub platform: String,
   pub architecture: String,
+  #[serde(default, skip_serializing_if = "String::is_empty")]
   pub payload: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub source: Option<ReleaseSource>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub resolved_source: Option<ResolvedSource>,
   pub runtime: Runtime,
 }
 
@@ -53,6 +58,16 @@ pub struct Runtime {
   pub lifecycle: Lifecycle,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub managed_files: Vec<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub activation: Option<Activation>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub path: Option<PathPolicy>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub validation: Option<Validation>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub preflight: Option<Preflight>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub preserve_files: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -80,6 +95,7 @@ fn interactive_default() -> bool {
 pub struct Application {
   pub id: String,
   pub name: String,
+  #[serde(default, skip_serializing_if = "String::is_empty")]
   pub version: String,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub build: Option<Build>,
@@ -209,6 +225,8 @@ pub struct BuildReceipt {
   pub build: String,
   pub files: BTreeMap<String, FileRecord>,
   pub config_hash: String,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub preserve_files: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -231,6 +249,108 @@ pub struct Receipt {
   pub managed_files: BTreeMap<String, ManagedFile>,
   #[serde(default)]
   pub uninstalling: bool,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub current: Option<CurrentReceipt>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ReleaseSource {
+  pub kind: String,
+  pub repository: String,
+  pub release: String,
+  pub version: ReleaseVersion,
+  pub asset: String,
+  pub archive: String,
+  pub checksum: Checksum,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ReleaseVersion {
+  pub from: String,
+  pub strip_prefix: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Checksum {
+  pub algorithm: String,
+  pub from: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub fallback: Option<ChecksumFile>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChecksumFile {
+  pub asset: String,
+  pub format: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct ResolvedSource {
+  pub release_id: u64,
+  pub asset_id: u64,
+  pub tag: String,
+  pub version: String,
+  pub asset: String,
+  pub url: String,
+  pub sha256: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Activation {
+  pub kind: String,
+  pub name: String,
+  pub link: String,
+  pub on_manual_change: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct PathPolicy {
+  pub scope: String,
+  pub directory: String,
+  pub position: PathPosition,
+  pub elevation: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct PathPosition {
+  pub before_command: String,
+  pub otherwise: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Validation {
+  pub required_files: Vec<String>,
+  pub executable: String,
+  pub arguments: Vec<String>,
+  pub expected_stdout: String,
+  pub timeout_seconds: u64,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub environment: BTreeMap<String, String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Preflight {
+  pub installed_applications: Vec<InstalledApplication>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstalledApplication {
+  pub kind: String,
+  pub r#match: InstalledApplicationMatch,
+  pub action: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct InstalledApplicationMatch {
+  pub display_name_prefix: String,
+  pub publisher: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CurrentReceipt {
+  pub name: String,
+  pub target: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

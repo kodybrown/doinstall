@@ -8,6 +8,11 @@ creates owned commands/shortcuts, and retains an uninstaller. It works without
 dotask, .NET, or a language SDK on the destination machine; applications may have
 their own runtime requirements.
 
+Windows x64 recipes can also acquire a checksum-verified GitHub release ZIP at
+installation time, activate a receipt-owned `current` junction, and select user
+or system PATH scope and command precedence. See the [online installer contract](docs/INSTALLATION.md#online-github-zip-sources-windows-x64)
+and [verification record](docs/VERIFICATION.md).
+
 ## Install doinstall
 
 Versioned GitHub releases provide a self-extracting installer for people and a
