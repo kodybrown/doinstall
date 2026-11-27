@@ -47,6 +47,8 @@ pub fn prepare(
   values: &BTreeMap<String, serde_json::Value>,
   stage: &Path,
 ) -> Result<Vec<Prepared>> {
+  let selected = package.runtime.activation.as_ref().map(|a| root.join(&a.name));
+  let build = selected.as_deref().unwrap_or(build);
   let mut result = Vec::new();
   let mut destinations = HashSet::new();
   let mut add = |source: PathBuf, destination: PathBuf, shortcut_directory: Option<PathBuf>| -> Result<()> {
@@ -189,8 +191,7 @@ fn shortcut_file(output: &Path, build: &Path, shortcut: &Shortcut) -> Result<()>
     result
   }
 }
-#[cfg(windows)]
-fn quote_windows(value: &str) -> String {
+pub(crate) fn quote_windows(value: &str) -> String {
   let mut result = String::from("\"");
   let mut slashes = 0;
   for c in value.chars() {

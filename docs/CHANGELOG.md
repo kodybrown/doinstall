@@ -967,3 +967,87 @@ shared Codex instructions before changing the project.
   with a fresh external output. Windows release build, installer and portable
   acceptance passed. All four archive executables matched the release profile's
   output and all delivery checksums matched.
+
+### 2026-11-24 Add online ZIP installation and managed current activation
+
+- Prepare the explicitly requested 0.3.0 version while preserving existing Cargo
+  dependency selections. Add Windows x64 GitHub release sources with exact asset
+  matching, SHA-256 verification/fallback, bounded downloads/extraction, pinned
+  recovery metadata, verified installed-payload reuse, and offline validation.
+- Add receipt-owned current junctions to the existing versioned-build layout.
+  Commands/shortcuts follow the selected build; validate before and after activation,
+  recover interrupted switches, restore failed activation, and confirm manual
+  selection changes. Preserve explicit configuration/profile files across updates
+  and removal without weakening ordinary immutable-file checks. Clean unchanged
+  bundled defaults after failed first activation while retaining application edits.
+- Configure user/system PATH scope independently, deduplicate and order the managed
+  current directory before command providers, preserve registry types/references,
+  and elevate only an access-denied system PATH update. A failed PATH operation
+  leaves the validated application with a separate setup diagnostic. CLI
+  add-to-path=false disables all PATH writes during disposable acceptance.
+- Package unresolved online recipes as standalone launchers without downloading
+  the application. Add guarded distribution delivery with ownership, checksums,
+  complete package inventory, and preservation of unrelated or modified files.
+  Include output filenames in online package identity and refuse unexpected staging
+  files when reusing a package.
+- Verification: the full source gate passed all 188 test executions. Build,
+  focused current/online regressions, strict Clippy, format,
+  executable/shim inspection, and disposable PowerShell 7.7.0 install/repeat/
+  retained-installer/uninstall acceptance passed on Windows x64. Both persistent
+  PATH values remained unchanged. See docs/VERIFICATION.md for commands and the
+  deliberately unexecuted live elevation/system PATH and other-platform acceptance.
+
+### 2026-11-24 Restore themed online setup and related-command PATH precedence
+
+- Route interactive online/current installers through the existing setup form.
+  Show the selected system/user PATH policy with a checkbox, lock explicit CLI
+  opt-outs, and display unresolved versions as Latest stable. MSI coexistence and
+  manual-selection decisions use modal confirmations with No as the default;
+  Escape, cancellation, disconnection, and backend closure cannot grant consent.
+- Add optional case-insensitive before-path-containing placement alongside command
+  detection, matching raw or expanded entries even when their directories are
+  missing. PowerShell recipes can now precede WindowsPowerShell entries that
+  provide powershell.exe instead of pwsh.exe, preserving unrelated ordering/types.
+- Add regressions for form policy controls/confirmation dispatch, related PATH
+  references, and real Windows Start Menu shortcuts whose target and embedded
+  icon follow current across updates and are removed through owned uninstall.
+- Verification: build and the full source gate passed all 195 test executions,
+  format, strict Clippy, executable/shim inspection and whitespace checks. The
+  rebuilt online installer displayed the native terminal form; cancel created
+  no installation. Disposable PowerShell 7.7.0 install and COM inspection confirmed
+  the Start Menu shortcut uses current for both its target and PowerShell icon.
+  Repeat kept one build; retained uninstall removed the temporary shortcut,
+  junction and executables. Persistent user/system PATH values/types were unchanged.
+
+### 2026-11-24 Add optional Windows Terminal integration
+
+- Add separate form/plain/CLI choices to register a receipt-owned per-user
+  Terminal fragment and select its profile as Terminal's default. Profiles follow
+  current across versions; registration alone leaves settings unchanged.
+- Preserve JSONC comments, BOMs, newline style and unrelated settings when editing
+  defaultProfile. Back up original settings and journal owned changes before
+  writes. Refuse malformed/ambiguous settings and unowned or modified fragments;
+  coordinate writes by file and detect concurrent edits.
+- Uninstall removes unchanged owned fragments/backups and restores earlier
+  defaults only while still selecting the managed GUID, preserving later choices.
+  Win+X and the operating system's default terminal application are unchanged.
+- Verification: the full source gate passed all 203 test executions, format,
+  strict Clippy, binary/shim checks and whitespace. Disposable PowerShell 7.7.0
+  installation exercised profile registration and default selection; a repeat
+  through the native form reused one build. Retained uninstall removed the profile
+  and restored the original JSONC bytes. Live Terminal/PowerShell files and both
+  persistent PATH values/types matched their acceptance baselines afterward.
+
+### 2026-11-26 Reconcile local installer features with the updated checkout
+
+- Merge the local online installation, managed current activation, installer
+  form/PATH and Windows Terminal integration work while retaining the updated
+  shared Rust task catalog and project instructions. Preserve both Git histories
+  and both sets of changelog entries.
+- Set the package and its lockfile entry to 0.3.1 without changing dependency
+  versions. Keep the backup checkout intact.
+- Verification: Windows build.cmd verify passed all 203 test executions,
+  formatting, strict all-target Clippy, executable inspection, shim integrity and
+  whitespace checks. Checked 27 local documentation links and confirmed the
+  inspected executable reports 0.3.1. Native other-platform execution and
+  interactive acceptance were not repeated.

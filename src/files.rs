@@ -282,9 +282,13 @@ pub fn copy_payload(source: &Path, target: &Path, files: &BTreeMap<String, FileR
 }
 pub fn extract(source: &Path, target: &Path) -> Result<()> {
   let mut archive = zip::ZipArchive::new(fs::File::open(source)?)?;
+  ensure!(archive.len() <= 100000, "ZIP contains too many entries");
+  let mut total = 0u64;
   let mut names = std::collections::HashSet::new();
   for i in 0..archive.len() {
     let mut entry = archive.by_index(i)?;
+    total = total.checked_add(entry.size()).context("ZIP size overflow")?;
+    ensure!(total <= 8 * 1024 * 1024 * 1024, "ZIP expands beyond 8 GiB");
     let rel = entry.name().trim_end_matches('/');
     // Validate the original name, so normalization cannot hide traversal.
     let path = target.join(relative(rel)?);

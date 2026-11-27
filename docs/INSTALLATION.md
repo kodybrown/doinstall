@@ -432,6 +432,215 @@ different application installations, and recorded ownership survives pending
 activation retries. If a process terminates between creation and recording
 ownership, the file is conservatively preserved as unowned on retry.
 
+## Online GitHub ZIP sources (Windows x64)
+
+Schema 1 also accepts a `source` instead of a local `payload`. An authored online
+recipe omits `application.version`: the GitHub release tag supplies it. Existing
+local-payload configurations retain their behavior. New policy blocks use strict
+field/type validation. Interactive online/current installers use the same themed
+setup form as bundled installers, with release resolution/download progress and
+modal MSI/manual-selection confirmations. `--plain` selects line prompts;
+`--non-interactive` remains unattended. The form shows the selected PATH scope
+and directory, offers an independent PATH checkbox, and honors an explicit
+`--set add-to-path=false` as a locked opt-out.
+
+```yaml
+source:
+  kind: github-release
+  repository: owner/application
+  release: latest-stable
+  version: {from: tag, strip-prefix: v}
+  asset: 'Application-${version}-win-${architecture}.zip'
+  archive: zip
+  checksum:
+    algorithm: sha256
+    from: asset-digest
+    fallback: {asset: hashes.sha256, format: sha256sum}
+```
+
+The exact ordinary ZIP asset is selected from GitHub's latest-release API;
+draft/prerelease responses, missing/ambiguous assets, malformed hashes, checksum
+mismatches, and unexpected download origins fail. No credentials are required;
+GitHub rate limits and network failures remain errors. HTTPS verification is
+enabled. Metadata is bounded to 8 MiB, downloads to 1 GiB, ZIPs to 100,000 entries
+and 8 GiB expanded data. Existing ZIP path/link/collision checks still apply.
+
+Resolve once per attempt and record `resolved-source` (release/asset IDs, tag,
+version, original URL, SHA-256) in each installed snapshot. A pending activation
+pins recovery to that artifact even if GitHub's latest release changes. An exact,
+unmodified installed payload can be reused. Numeric release versions cannot
+silently downgrade the recorded active version. Application build identity still
+includes its configuration and payload inventory. Online recipes do not supply
+packaging timestamps or an application build stamp.
+
+`--validate` validates the online recipe offline; it does not claim that upstream
+assets are available or executable. The runtime also accepts producer-only
+`packaging` filename preferences when reading an authored recipe; these contain
+no destination actions and are omitted from installed snapshots. `build-steps`
+remain unsupported by the runtime.
+
+### Managed current junctions and validation
+
+```yaml
+runtime:
+  activation:
+    kind: current
+    name: current
+    link: junction
+    on-manual-change: prompt
+  validation:
+    required-files: [application.exe]
+    executable: application.exe
+    arguments: [--version]
+    expected-stdout: 'Application ${version}'
+    timeout-seconds: 15
+    environment: {}
+  preserve-files: [application.json]
+```
+
+Opt-in junction activation keeps `installer/` and `app/<version-build>/`, adding
+`current` at the root. Commands and shortcuts in this mode follow `current`.
+The actual payload is validated before destination writes; the activated junction
+is validated again. Validation uses the specified executable directly, argument
+boundaries are preserved, stdin is closed, process descendants are contained,
+and a 1..120-second timeout is mandatory. Trimmed UTF-8 stdout must match exactly;
+output above 64 KiB is rejected. `${version}` is the resolved application version.
+
+Activation is receipt-owned and journaled across directory renames. Failure of
+post-activation validation restores the previous selection; interruption retains
+retry state. Files, ordinary directories, foreign targets, and unknown builds
+are refused. Manual selection of another validated owned build prompts before
+replacement and is refused unattended. Close processes using the managed root
+before switching; the installer never terminates existing application processes.
+Retain versions by leaving `prune-old-versions` false. General data/schema rollback
+compatibility is not implied by changing an executable selection.
+
+`preserve-files` is an explicit list of relative configuration/profile filenames,
+not patterns or directories. Executable entry points and installer metadata are
+ineligible. These files are deliberately mutable exceptions to build integrity;
+their names are recorded in the build receipt. Existing files are copied from the
+previously selected build into a newly staged build, and retained on pruning or
+uninstall. Other unrecorded files retain the existing ownership protections.
+Normal per-user application settings remain outside version directories.
+If the first activation fails, unchanged bundled configuration defaults are
+removed with the failed installation; configuration changed by the application
+is retained and may require choosing a fresh root before retrying.
+
+### Independent PATH scope and precedence
+
+```yaml
+runtime:
+  path:
+    scope: system
+    directory: '${install-dir}/current'
+    position: {before-command: application.exe, otherwise: append}
+    elevation: when-needed
+```
+
+This policy replaces `add-to-path`; specifying both in configuration is an error.
+The explicit CLI opt-out `--set add-to-path=false` disables all PATH writes for
+disposable acceptance. `scope` is `user` or `system`, independent of installation
+scope. The directory must expose this installation's managed junction. Remove
+duplicates of that target and insert it before the first persistent PATH entry
+providing the configured command, otherwise append it. The optional
+`position.before-path-containing` also matches raw or expanded PATH entries,
+ignoring case, whether or not the directory or command exists. For PowerShell,
+use `before-path-containing: PowerShell` to precede WindowsPowerShell as well as
+other PowerShell directories. The earliest command or text match wins. Preserve unrelated entries,
+unexpanded references, and registry string types. Existing shells retain their
+environment; Windows is notified after successful changes.
+
+`${user-program-files}` is resolved through the Windows Known Folder API in the
+original user's process. A system PATH change elevates only when necessary; the
+helper validates receipt ownership and the selected target, writes only the
+configured PATH policy, and never executes the downloaded application. Alternate
+administrator credentials do not change the selected user installation directory.
+A declined/failed PATH update leaves a validated installation with a distinct
+failure diagnostic; rerunning retries setup. PATH entries remain on uninstall,
+following the existing conservative cleanup policy.
+
+### Existing MSI installations
+
+`runtime.preflight.installed-applications` accepts Windows Installer checks with
+`kind: windows-installer`, `match: {display-name-prefix: ..., publisher: ...}`,
+and `action: offer-keep-or-manual-uninstall`. The installer enumerates native
+uninstall registrations without launching PowerShell or querying Win32_Product.
+Matching MSI products are identified with manual Windows Settings instructions.
+Interactive use confirms coexistence; unattended use keeps them with a warning.
+No MSI uninstall or machine installation modification is performed.
+
+### Windows Terminal profiles
+
+Windows packages using `current` activation can declare an optional Terminal
+profile. Keep its GUID stable across versions:
+
+```yaml
+runtime:
+  windows-terminal:
+    guid: '{3f7fefb3-6fe0-4ae3-9dfd-86c77f5ec1bb}'
+    name: PowerShell (DoInstall)
+    executable: pwsh.exe
+    icon: ms-appx:///ProfileIcons/pwsh.png
+  defaults:
+    common:
+      windows-terminal-profile: true
+      windows-terminal-default: false
+```
+
+The form and plain prompts offer separate registration and default-profile
+choices. Making a profile the default requires registration; the form disables
+and clears that choice when registration is unchecked. Unchecking an option
+skips that action and preserves previously configured integration.
+
+Registration writes one receipt-owned UTF-8 JSON fragment under the current
+user's native Local AppData `Microsoft/Windows Terminal/Fragments/DoInstall/`,
+named `<application-id>.json`. Its quoted command line follows `current`.
+An icon can use a Terminal `ms-appx:///` resource or a payload-relative image.
+Registration alone does not rewrite Terminal settings. Existing modified or
+unowned fragments are refused. See Microsoft's [fragment contract](https://learn.microsoft.com/en-us/windows/terminal/json-fragment-extensions).
+
+The separate default option edits only the top-level `defaultProfile` property
+in an existing settings file. Discovery selects Stable, then Preview, then the
+unpackaged distribution. If none exists, launch Terminal once before choosing
+this option. Custom/portable locations can be supplied explicitly with
+`--set windows-terminal-settings-file=ABSOLUTE_FILE`; override the fragment
+directory with `--set windows-terminal-fragments-dir=ABSOLUTE_DIRECTORY`.
+Portable Terminal's own fragment-discovery policy still applies.
+
+JSONC comments, trailing commas, UTF-8 BOMs, newline style and unrelated settings
+are preserved. Ambiguous duplicate defaults, invalid JSONC and concurrent edits
+fail without replacing the settings document. Original settings are backed up
+under `installer/windows-terminal-backup-<sha256>.jsonc`. Ownership and intended
+edits are journaled before writes so retry can complete interrupted setup.
+An integration error leaves the validated application installed with a separate
+diagnostic. No downloaded application is elevated to edit Terminal settings.
+
+Uninstall removes the unchanged owned fragment and backups. It restores each
+previous default only when that settings file still selects the managed GUID;
+later user default choices and unrelated settings remain. Modified owned files
+block cleanup. Win+X and Windows' default terminal application setting are not
+changed; `defaultProfile` is a separate [Terminal startup preference](https://learn.microsoft.com/en-us/windows/terminal/customize-settings/startup).
+
+Disposable acceptance must either pass `--set windows-terminal-profile=false`
+or explicitly redirect both Terminal paths to temporary fixtures. PATH and
+shortcut overrides remain necessary independently.
+
+### Packaging online installers and delivery
+
+The builder packages the engine and unresolved recipe without downloading the
+application. `--self-extracting` embeds them in the existing launcher format.
+Repeated named packaging reuses an identical recipe/tool snapshot; different
+snapshots get distinct content-derived names.
+
+`doinstall-builder --distribution-dir DIRECTORY` delivers its complete package
+inventory plus adjacent `README.md`, `LICENSE.md`, and `installer.yaml` when
+present, and writes `SHA256SUMS`. Its result `FilePath` then identifies the
+delivered executable. `.doinstall-delivery.json` records delivery ownership:
+identical files are reusable, recorded unchanged files can be refreshed, modified
+or unowned conflicting files are refused, and unrelated files remain. Delivery
+never launches the installer. Consumer tasks select their project-relative
+`artifacts/releases/<os>-<arch>/` destination and keep package staging external.
+
 ## Unattended and interactive execution
 
 The installer is console-only. Install and uninstall default to prompting;

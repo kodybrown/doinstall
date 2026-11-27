@@ -1,6 +1,8 @@
 mod build_info;
+mod checks;
 mod config;
 mod console;
+mod current;
 mod engine;
 mod files;
 mod host;
@@ -8,15 +10,26 @@ mod included_process;
 mod launchers;
 mod model;
 mod settings_files;
+mod source;
+mod system_path;
 mod terminal;
 mod tool_version;
 mod tui;
 mod user_path;
+mod windows_terminal;
 mod workflow;
 
 use anyhow::{ensure, Context, Result};
 use std::path::PathBuf;
 fn main() {
+  let arguments: Vec<String> = std::env::args().skip(1).collect();
+  if arguments.first().is_some_and(|s| s == "--internal-path-update") {
+    if let Err(error) = system_path::helper(&arguments) {
+      eprintln!("PATH update failed: {error:#}");
+      std::process::exit(1);
+    }
+    return;
+  }
   if std::env::args().skip(1).collect::<Vec<_>>() == ["--version"] {
     println!("{}", tool_version::identity("doinstall"));
     return;
@@ -50,7 +63,7 @@ fn main() {
 }
 fn run() -> Result<()> {
   let arguments: Vec<String> = std::env::args().skip(1).collect();
-  let options = config::Options::parse(arguments)?;
+  let mut options = config::Options::parse(arguments)?;
   if options.help {
     println!(
       "{}\n  --version                    Show version and exit\n",
@@ -105,7 +118,36 @@ fn run() -> Result<()> {
     engine::uninstall(&root, &options)
   } else {
     ensure!(!options.settings_explicit, "Settings flags are only valid with uninstall");
-    let package = files::read_yaml(&config_file)?;
+    let mut authored: serde_json::Value = files::read_yaml(&config_file)?;
+    // Producer filename preferences carry no destination actions. Accept the
+    // same authored online recipe directly; packaged snapshots omit this block.
+    if let Some(metadata) = authored
+      .as_object_mut()
+      .context("Installer YAML must be a mapping")?
+      .remove("packaging")
+    {
+      for (key, value) in metadata.as_object().context("packaging must be a mapping")? {
+        ensure!(
+          ["installer-name", "launcher-name"].contains(&key.as_str()),
+          "Unknown packaging field: {key}"
+        );
+        files::name(value.as_str().context("Packaging filenames must be strings")?)?;
+      }
+    }
+    let package: model::Package = serde_json::from_value(authored)?;
+    if package.source.is_some()
+      && !options.values.contains_key("install-dir")
+      && let Some(management) = config_file.parent()
+      && management.file_name().is_some_and(|s| s == "installer")
+      && management.join("installation.yaml").exists()
+    {
+      let root = management.parent().context("Installed recipe has no application root")?;
+      let receipt = engine::load_receipt(root)?;
+      ensure!(receipt.app_id == package.application.id, "Installed recipe identity mismatch");
+      options
+        .values
+        .insert("install-dir".into(), root.to_string_lossy().to_string().into());
+    }
     if !options.plain && options.prompts(&package)? {
       return tui::install(config_file, package, options);
     }

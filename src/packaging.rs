@@ -34,7 +34,11 @@ impl Settings {
     } else {
       ""
     };
-    let version = crate::build_info::version_component(&package.application.version).map_err(anyhow::Error::msg)?;
+    let version = if package.source.is_some() && package.application.version.is_empty() {
+      "latest".into()
+    } else {
+      crate::build_info::version_component(&package.application.version).map_err(anyhow::Error::msg)?
+    };
     let base = format!("{}-setup-v{version}", package.application.id);
     let installer = self.installer_name.clone().unwrap_or_else(|| format!("{base}{extension}"));
     let launcher = self.launcher_name.clone().unwrap_or_else(|| format!("{base}-se{extension}"));

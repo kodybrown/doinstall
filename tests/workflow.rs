@@ -14,6 +14,34 @@ struct Fixture {
   bin: PathBuf,
 }
 impl Fixture {
+  #[cfg(windows)]
+  fn enable_terminal(&self, make_default: bool) -> (PathBuf, PathBuf, Vec<u8>) {
+    self.enable_current();
+    let fragments = self._temp.path().join("Terminal fragments");
+    let settings = self._temp.path().join("Terminal/settings.json");
+    fs::create_dir(settings.parent().unwrap()).unwrap();
+    let original =
+      b"\xef\xbb\xbf{\r\n  // user's choices\r\n  \"defaultProfile\": \"Old profile\",\r\n  \"unknown\": 1,\r\n}\r\n"
+        .to_vec();
+    fs::write(&settings, &original).unwrap();
+    self.configure(|p| {
+      p["runtime"]["windows-terminal"] = json!({"guid":"{3f7fefb3-6fe0-4ae3-9dfd-86c77f5ec1bb}","name":"Probe (DoInstall)","executable":"probe.exe","icon":"ms-appx:///ProfileIcons/pwsh.png"});
+      p["runtime"]["values"]["windows-terminal-profile"] = true.into();
+      p["runtime"]["values"]["windows-terminal-default"] = make_default.into();
+      p["runtime"]["values"]["windows-terminal-fragments-dir"] = fragments.to_string_lossy().into_owned().into();
+      p["runtime"]["values"]["windows-terminal-settings-file"] = settings.to_string_lossy().into_owned().into();
+    });
+    (fragments.join("probe.json"), settings, original)
+  }
+  #[cfg(windows)]
+  fn enable_current(&self) {
+    let output = Command::new(env!("CARGO_BIN_EXE_doinstall")).arg("--version").output().unwrap();
+    let expected = String::from_utf8(output.stdout).unwrap().trim().to_owned();
+    self.configure(|value| {
+      value["runtime"]["activation"] = json!({"kind":"current","name":"current","link":"junction","on-manual-change":"prompt"});
+      value["runtime"]["validation"] = json!({"required-files":["probe.exe"],"executable":"probe.exe","arguments":["--version"],"expected-stdout":expected,"timeout-seconds":5});
+    });
+  }
   fn new() -> Self {
     let temp = support::temporary();
     let root = temp.path().join("installed app 日本語");
@@ -80,6 +108,464 @@ impl Fixture {
     all.extend(args);
     self.run(&all)
   }
+}
+
+#[cfg(windows)]
+#[test]
+fn terminal_default_requires_registration_and_restores_an_absent_default() {
+  let f = Fixture::new();
+  let (_, settings, _) = f.enable_terminal(true);
+  assert!(!f.run(&["--set", "windows-terminal-profile=false"]).status.success());
+  assert!(!f.root.exists());
+  let original = "{\r\n  // settings without an explicit default\r\n  \"unknown\": 42,\r\n}\r\n";
+  fs::write(&settings, original).unwrap();
+  f.good(&[]);
+  assert!(fs::read_to_string(&settings).unwrap().contains("defaultProfile"));
+  assert!(f.uninstall(&[]).status.success());
+  assert_eq!(fs::read_to_string(&settings).unwrap(), original);
+}
+
+#[cfg(windows)]
+#[test]
+fn terminal_registration_is_repeatable_follows_current_and_keeps_settings_unchanged() {
+  let f = Fixture::new();
+  let (fragment, settings, original) = f.enable_terminal(false);
+  f.good(&[]);
+  let first = fs::read(&fragment).unwrap();
+  let data: Value = serde_json::from_slice(&first).unwrap();
+  assert_eq!(data["profiles"].as_array().unwrap().len(), 1);
+  assert!(data["profiles"][0]["commandline"]
+    .as_str()
+    .unwrap()
+    .contains("current\\probe.exe"));
+  assert_eq!(fs::read(&settings).unwrap(), original);
+  f.update("2.0.0");
+  f.good(&[]);
+  f.good(&[]);
+  assert_eq!(fs::read(&fragment).unwrap(), first);
+  assert_eq!(fs::read(&settings).unwrap(), original);
+  assert!(f.uninstall(&[]).status.success());
+  assert!(!fragment.exists());
+  assert_eq!(fs::read(&settings).unwrap(), original);
+}
+
+#[cfg(windows)]
+#[test]
+fn terminal_default_edit_is_backed_up_and_uninstall_restores_only_its_owned_setting() {
+  let f = Fixture::new();
+  let (fragment, settings, original) = f.enable_terminal(true);
+  f.good(&[]);
+  let guid = "{3f7fefb3-6fe0-4ae3-9dfd-86c77f5ec1bb}";
+  let expected = String::from_utf8(original.clone()).unwrap().replace("Old profile", guid);
+  assert_eq!(fs::read_to_string(&settings).unwrap(), expected);
+  let receipt = f.receipt();
+  let backups = receipt["windows-terminal"]["backups"].as_object().unwrap();
+  assert_eq!(backups.len(), 1);
+  assert_eq!(
+    fs::read(f.root.join("installer").join(backups.keys().next().unwrap())).unwrap(),
+    original
+  );
+  f.good(&[]);
+  assert_eq!(f.receipt()["windows-terminal"]["backups"].as_object().unwrap().len(), 1);
+  fs::write(&settings, expected.replace("\"unknown\": 1", "\"unknown\": 42")).unwrap();
+  assert!(f.uninstall(&[]).status.success());
+  assert!(!fragment.exists());
+  assert_eq!(
+    fs::read_to_string(&settings).unwrap(),
+    String::from_utf8(original)
+      .unwrap()
+      .replace("\"unknown\": 1", "\"unknown\": 42")
+  );
+}
+
+#[cfg(windows)]
+#[test]
+fn terminal_later_user_default_is_preserved_and_unchecked_options_skip_changes() {
+  let f = Fixture::new();
+  let (fragment, settings, _) = f.enable_terminal(true);
+  f.good(&[]);
+  let original_fragment = fs::read(&fragment).unwrap();
+  fs::write(&settings, "{ /* user */ \"defaultProfile\": \"User choice\" }").unwrap();
+  f.configure(|p| {
+    p["runtime"]["values"]["windows-terminal-default"] = false.into();
+    p["runtime"]["values"]["windows-terminal-profile"] = false.into();
+  });
+  f.good(&[]);
+  assert_eq!(fs::read(&fragment).unwrap(), original_fragment);
+  assert!(f.uninstall(&[]).status.success());
+  assert_eq!(
+    fs::read_to_string(&settings).unwrap(),
+    "{ /* user */ \"defaultProfile\": \"User choice\" }"
+  );
+}
+
+#[cfg(windows)]
+#[test]
+fn terminal_malformed_settings_and_modified_or_unowned_fragments_are_not_overwritten() {
+  let f = Fixture::new();
+  let (fragment, settings, original) = f.enable_terminal(true);
+  fs::create_dir_all(fragment.parent().unwrap()).unwrap();
+  fs::write(&fragment, "user-owned fragment").unwrap();
+  assert!(!f.run(&[]).status.success());
+  assert_eq!(fs::read_to_string(&fragment).unwrap(), "user-owned fragment");
+  assert_eq!(fs::read(&settings).unwrap(), original);
+  fs::remove_file(&fragment).unwrap();
+  fs::write(&settings, "{ invalid JSONC").unwrap();
+  assert!(!f.run(&[]).status.success());
+  assert!(f.root.join("current/probe.exe").is_file());
+  assert!(!f.root.join("installer/pending.yaml").exists());
+  assert_eq!(fs::read_to_string(&settings).unwrap(), "{ invalid JSONC");
+  fs::write(&settings, &original).unwrap();
+  f.good(&[]);
+  let owned = fs::read(&fragment).unwrap();
+  fs::write(&fragment, "user edit").unwrap();
+  assert!(!f.uninstall(&[]).status.success());
+  assert!(f.root.join("current/probe.exe").is_file());
+  fs::write(&fragment, owned).unwrap();
+  assert!(f.uninstall(&[]).status.success());
+}
+
+#[cfg(windows)]
+#[test]
+fn current_start_menu_shortcut_and_embedded_icon_follow_the_junction_across_updates() {
+  use windows::{
+    core::{Interface, PCWSTR},
+    Win32::{
+      System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+        STGM_READ,
+      },
+      UI::Shell::{IShellLinkW, ShellLink, SLGP_RAWPATH},
+    },
+  };
+  fn read_shortcut(path: &std::path::Path) -> (PathBuf, PathBuf, i32) {
+    unsafe {
+      CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+      let result = {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+        let persist: IPersistFile = link.cast().unwrap();
+        let filename: Vec<u16> = path.to_str().unwrap().encode_utf16().chain(Some(0)).collect();
+        persist.Load(PCWSTR(filename.as_ptr()), STGM_READ).unwrap();
+        let mut target = vec![0u16; 32768];
+        let mut icon = vec![0u16; 32768];
+        let mut index = -1;
+        link.GetPath(&mut target, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32).unwrap();
+        link.GetIconLocation(&mut icon, &mut index).unwrap();
+        let path = |buffer: &[u16]| {
+          PathBuf::from(String::from_utf16(&buffer[..buffer.iter().position(|c| *c == 0).unwrap()]).unwrap())
+        };
+        (path(&target), path(&icon), index)
+      };
+      CoUninitialize();
+      result
+    }
+  }
+  let f = Fixture::new();
+  f.enable_current();
+  let menu = f._temp.path().join("Disposable Start Menu");
+  fs::create_dir(&menu).unwrap();
+  fs::write(menu.join("unrelated.txt"), "keep").unwrap();
+  f.configure(|p| {
+    p["runtime"]["shortcuts"] =
+      json!([{"name":"PowerShell","executable":"probe.exe","icon":"probe.exe","terminal":true,"start-menu":true}]);
+    p["runtime"]["values"]["start-menu-dir"] = menu.to_string_lossy().into_owned().into();
+    p["runtime"]["values"]["start-menu-shortcuts"] = true.into();
+  });
+  for version in ["1.0.0", "2.0.0"] {
+    f.update(version);
+    f.good(&[]);
+    let (target, icon, index) = read_shortcut(&menu.join("PowerShell.lnk"));
+    assert_eq!(target, f.root.join("current/probe.exe"));
+    assert_eq!(icon, target);
+    assert_eq!(index, 0);
+  }
+  assert!(f.uninstall(&[]).status.success());
+  assert!(!menu.join("PowerShell.lnk").exists());
+  assert_eq!(fs::read_to_string(menu.join("unrelated.txt")).unwrap(), "keep");
+}
+
+#[cfg(windows)]
+#[test]
+fn current_installs_updates_reuses_and_uninstalls_without_touching_path() {
+  let f = Fixture::new();
+  f.enable_current();
+  f.good(&[]);
+  let first = f.receipt()["active"].as_str().unwrap().to_owned();
+  assert!(junction::exists(f.root.join("current")).unwrap());
+  assert_eq!(
+    fs::canonicalize(f.root.join("current")).unwrap(),
+    fs::canonicalize(f.root.join("app").join(&first)).unwrap()
+  );
+  let sidecar = fs::read_to_string(f.root.join("probe.shim")).unwrap();
+  assert!(sidecar.contains("current\\probe.exe"));
+  f.good(&[]);
+  assert_eq!(f.receipt()["active"], first);
+  f.update("2.0.0");
+  f.good(&[]);
+  let second = f.receipt()["active"].as_str().unwrap().to_owned();
+  assert_ne!(first, second);
+  assert!(f.root.join("app").join(&first).is_dir());
+  assert_eq!(f.receipt()["previous"], first);
+  assert_eq!(
+    fs::canonicalize(f.root.join("current")).unwrap(),
+    fs::canonicalize(f.root.join("app").join(second)).unwrap()
+  );
+  assert_eq!(fs::read_to_string(f.root.join("probe.shim")).unwrap(), sidecar);
+  f.update("3.0.0");
+  f.good(&[]);
+  assert!(!f.root.join("installer/current-old").exists());
+  let result = f.uninstall(&[]);
+  assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+  assert!(!f.root.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn current_manual_selection_is_preserved_until_interactive_confirmation() {
+  let f = Fixture::new();
+  f.enable_current();
+  f.good(&[]);
+  let first = f.receipt()["active"].as_str().unwrap().to_owned();
+  f.update("2.0.0");
+  f.good(&[]);
+  junction::delete(f.root.join("current")).unwrap();
+  fs::remove_dir(f.root.join("current")).unwrap();
+  junction::create(f.root.join("app").join(&first), f.root.join("current")).unwrap();
+  let result = f.run(&[]);
+  assert!(!result.status.success());
+  assert!(String::from_utf8_lossy(&result.stderr).contains("manual selection"));
+  assert_eq!(
+    fs::canonicalize(f.root.join("current")).unwrap(),
+    fs::canonicalize(f.root.join("app").join(first)).unwrap()
+  );
+}
+
+#[cfg(windows)]
+#[test]
+fn current_rejects_unknown_directory_and_foreign_target_without_modification() {
+  for foreign in [false, true] {
+    let f = Fixture::new();
+    f.enable_current();
+    f.good(&[]);
+    junction::delete(f.root.join("current")).unwrap();
+    fs::remove_dir(f.root.join("current")).unwrap();
+    if foreign {
+      junction::create(&f.payload, f.root.join("current")).unwrap();
+    } else {
+      fs::create_dir(f.root.join("current")).unwrap();
+      fs::write(f.root.join("current/keep"), "preserve").unwrap();
+    }
+    let result = f.run(&[]);
+    assert!(!result.status.success());
+    assert!(f.payload.join("probe.exe").is_file());
+    if !foreign {
+      assert_eq!(fs::read_to_string(f.root.join("current/keep")).unwrap(), "preserve");
+    }
+  }
+}
+
+#[cfg(windows)]
+#[test]
+fn current_recovers_interruption_between_junction_renames() {
+  let f = Fixture::new();
+  f.enable_current();
+  f.good(&[]);
+  let first = f.receipt()["active"].as_str().unwrap().to_owned();
+  f.update("2.0.0");
+  f.good(&[]);
+  let receipt = f.receipt();
+  let second = receipt["active"].as_str().unwrap();
+  let management = f.root.join("installer");
+  fs::write(management.join("pending.yaml"), serde_saphyr::to_string(&receipt).unwrap()).unwrap();
+  junction::delete(f.root.join("current")).unwrap();
+  fs::remove_dir(f.root.join("current")).unwrap();
+  junction::create(f.root.join("app").join(&first), management.join("current-old")).unwrap();
+  junction::create(f.root.join("app").join(second), management.join("current-new")).unwrap();
+  fs::write(
+    management.join("current-pending.yaml"),
+    serde_saphyr::to_string(&json!({"name":"current","before":first,"after":second})).unwrap(),
+  )
+  .unwrap();
+  f.good(&[]);
+  assert_eq!(f.receipt()["active"], second);
+  assert!(!management.join("pending.yaml").exists());
+  assert!(!management.join("current-pending.yaml").exists());
+  assert!(!management.join("current-old").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn current_failed_validation_preserves_the_active_build_and_path_opt_out_is_available() {
+  let f = Fixture::new();
+  f.enable_current();
+  f.configure(|value| {
+    value["runtime"]["values"].as_object_mut().unwrap().remove("add-to-path");
+    value["runtime"]["path"] = json!({"scope":"system","directory":"${install-dir}/current","position":{"before-command":"probe.exe","otherwise":"append"},"elevation":"when-needed"});
+  });
+  f.good(&["--set", "add-to-path=false"]);
+  let active = f.receipt()["active"].clone();
+  f.update("2.0.0");
+  f.configure(|value| value["runtime"]["validation"]["expected-stdout"] = "wrong-version".into());
+  let result = f.run(&["--set", "add-to-path=false"]);
+  assert!(!result.status.success());
+  assert_eq!(f.receipt()["active"], active);
+  assert!(!f.root.join("installer/pending.yaml").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn current_configuration_allowlist_is_copied_forward_and_retained_on_uninstall() {
+  let f = Fixture::new();
+  f.enable_current();
+  fs::write(f.payload.join("profile.ps1"), "original defaults").unwrap();
+  f.configure(|value| value["runtime"]["preserve-files"] = json!(["profile.ps1"]));
+  f.good(&[]);
+  fs::write(f.root.join("current/profile.ps1"), "my custom profile").unwrap();
+  f.update("2.0.0");
+  f.good(&[]);
+  assert_eq!(
+    fs::read_to_string(f.root.join("current/profile.ps1")).unwrap(),
+    "my custom profile"
+  );
+  let build = f.receipt()["active"].as_str().unwrap().to_owned();
+  let preserved = f.root.join("app").join(&build).join("profile.ps1");
+  let mut permissions = fs::metadata(&preserved).unwrap().permissions();
+  let original_permissions = permissions.clone();
+  permissions.set_readonly(true);
+  fs::set_permissions(&preserved, permissions).unwrap();
+  let result = f.uninstall(&[]);
+  assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+  assert!(!f.root.join("current").exists());
+  assert_eq!(
+    fs::read_to_string(f.root.join("app").join(build).join("profile.ps1")).unwrap(),
+    "my custom profile"
+  );
+  fs::set_permissions(preserved, original_permissions).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn current_post_activation_validation_failure_restores_receipts_and_allows_a_fixed_update() {
+  let f = Fixture::new();
+  f.enable_current();
+  let cmd = PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32/cmd.exe");
+  fs::copy(cmd, f.payload.join("probe.exe")).unwrap();
+  fs::write(f.payload.join("validate.cmd"), "@echo Verified\r\n").unwrap();
+  f.configure(|value| {
+    value["runtime"]["validation"]["arguments"] = json!(["/d", "/c", "validate.cmd"]);
+    value["runtime"]["validation"]["expected-stdout"] = "Verified".into();
+  });
+  f.good(&[]);
+  let first = f.receipt()["active"].clone();
+  f.update("2.0.0");
+  fs::write(
+    f.payload.join("validate.cmd"),
+    "@if /I \"%CD:~-7%\"==\"current\" (echo Incorrect) else (echo Verified)\r\n",
+  )
+  .unwrap();
+  let result = f.run(&[]);
+  assert!(!result.status.success(), "Expected validation through the junction to fail");
+  assert!(String::from_utf8_lossy(&result.stderr).contains("Activation validation failed"));
+  assert_eq!(f.receipt()["active"], first);
+  assert!(!f.root.join("installer/pending.yaml").exists());
+  assert!(!f.root.join("installer/current-pending.yaml").exists());
+  let result = f.run(&["--validate"]);
+  assert!(result.status.success());
+  fs::write(f.payload.join("validate.cmd"), "@echo Verified\r\n").unwrap();
+  f.good(&[]);
+  assert_ne!(f.receipt()["active"], first);
+}
+
+#[cfg(windows)]
+#[test]
+fn current_validation_timeout_leaves_a_fresh_installation_uncreated() {
+  let f = Fixture::new();
+  f.enable_current();
+  let cmd = PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32/cmd.exe");
+  fs::copy(cmd, f.payload.join("probe.exe")).unwrap();
+  fs::write(f.payload.join("validate.cmd"), "@ping -n 6 127.0.0.1 >nul\r\n").unwrap();
+  f.configure(|value| {
+    value["runtime"]["validation"]["arguments"] = json!(["/d", "/c", "validate.cmd"]);
+    value["runtime"]["validation"]["timeout-seconds"] = 1.into();
+  });
+  let result = f.run(&[]);
+  assert!(!result.status.success());
+  assert!(String::from_utf8_lossy(&result.stderr).contains("124"));
+  assert!(!f.root.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn current_retained_installer_can_reuse_its_own_running_executable() {
+  let f = Fixture::new();
+  f.enable_current();
+  f.configure(|value| value["payload"] = f.payload.to_string_lossy().to_string().into());
+  f.good(&[]);
+  let result = Command::new(f.root.join("installer/installer.exe"))
+    .arg("--non-interactive")
+    .output()
+    .unwrap();
+  assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+  assert!(!f.root.join("installer/pending.yaml").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn current_failed_first_activation_cleans_owned_state_and_allows_a_fresh_retry() {
+  let f = Fixture::new();
+  f.enable_current();
+  fs::write(f.payload.join("application.json"), "bundled defaults").unwrap();
+  let mut permissions = fs::metadata(f.payload.join("application.json")).unwrap().permissions();
+  permissions.set_readonly(true);
+  fs::set_permissions(f.payload.join("application.json"), permissions).unwrap();
+  let cmd = PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32/cmd.exe");
+  fs::copy(cmd, f.payload.join("probe.exe")).unwrap();
+  fs::write(
+    f.payload.join("validate.cmd"),
+    "@if /I \"%CD:~-7%\"==\"current\" (echo Incorrect) else (echo Verified)\r\n",
+  )
+  .unwrap();
+  f.configure(|value| {
+    value["runtime"]["preserve-files"] = json!(["APPLICATION.json"]);
+    value["runtime"]["validation"]["arguments"] = json!(["/d", "/c", "validate.cmd"]);
+    value["runtime"]["validation"]["expected-stdout"] = "Verified".into();
+  });
+  let result = f.run(&[]);
+  assert!(!result.status.success());
+  assert!(String::from_utf8_lossy(&result.stderr).contains("Activation validation failed"));
+  assert!(
+    !f.root.exists(),
+    "A failed first activation must not leave an unrecognized installation"
+  );
+  fs::write(f.payload.join("validate.cmd"), "@echo Verified\r\n").unwrap();
+  f.good(&[]);
+}
+
+#[cfg(windows)]
+#[test]
+fn current_failed_first_activation_preserves_configuration_changed_by_the_application() {
+  let f = Fixture::new();
+  f.enable_current();
+  fs::write(f.payload.join("application.json"), "bundled defaults").unwrap();
+  let cmd = PathBuf::from(std::env::var("SystemRoot").unwrap()).join("System32/cmd.exe");
+  fs::copy(cmd, f.payload.join("probe.exe")).unwrap();
+  fs::write(
+    f.payload.join("validate.cmd"),
+    "@if /I \"%CD:~-7%\"==\"current\" (echo Changed>application.json & echo Incorrect) else (echo Verified)\r\n",
+  )
+  .unwrap();
+  f.configure(|value| {
+    value["runtime"]["preserve-files"] = json!(["application.json"]);
+    value["runtime"]["validation"]["arguments"] = json!(["/d", "/c", "validate.cmd"]);
+    value["runtime"]["validation"]["expected-stdout"] = "Verified".into();
+  });
+  let result = f.run(&[]);
+  assert!(!result.status.success());
+  assert!(!f.root.join("current").exists());
+  assert!(!f.root.join("installer/installation.yaml").exists());
+  let build = fs::read_dir(f.root.join("app")).unwrap().next().unwrap().unwrap().path();
+  assert_eq!(fs::read_to_string(build.join("application.json")).unwrap().trim(), "Changed");
+  assert!(!build.join("probe.exe").exists());
 }
 #[test]
 fn installation_root_accepts_a_precreated_empty_directory() {

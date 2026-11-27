@@ -28,6 +28,20 @@ pub fn package(
     crate::binary::validate_launcher(template, &package.platform, &package.architecture)?;
     crate::self_extract::template_hash(template)?;
   }
+  if package.source.is_some() {
+    return online_package(
+      OnlineRecipe {
+        config_file,
+        package: &package,
+        names: &names,
+      },
+      destination,
+      named,
+      installer,
+      result_file,
+      launcher_template,
+    );
+  }
   let payload = files::absolute(Path::new(&package.payload), config_file.parent().unwrap())?;
   ensure!(
     !files::overlaps(destination, &payload),
@@ -206,6 +220,125 @@ pub fn package(
   fs::rename(final_stage.path(), &output)?;
   println!("Created installer: {}", output.join(engine_name).display());
   Ok(output.join(engine_name))
+}
+
+struct OnlineRecipe<'a> {
+  config_file: &'a Path,
+  package: &'a Package,
+  names: &'a crate::packaging::Names,
+}
+fn online_package(
+  recipe: OnlineRecipe<'_>,
+  destination: &Path,
+  named: bool,
+  installer: &Path,
+  result: Option<&Path>,
+  template: Option<&Path>,
+) -> Result<PathBuf> {
+  let OnlineRecipe {
+    config_file,
+    package,
+    names,
+  } = recipe;
+  ensure!(
+    package.resolved_source.is_none() && package.application.build.is_none(),
+    "Package an unresolved online recipe; build metadata belongs to downloaded releases"
+  );
+  let yaml = serde_saphyr::to_string(package)?;
+  let identity = files::hash(&serde_json::to_vec(&(
+    package,
+    (&names.installer, &names.yaml, &names.launcher),
+    files::file_hash(installer)?,
+    template.map(crate::self_extract::template_hash).transpose()?,
+  ))?);
+  let output = if named {
+    destination.join(format!(
+      "{}-online-{}-{}-{}",
+      package.application.id,
+      package.platform,
+      package.architecture,
+      &identity[..16]
+    ))
+  } else {
+    destination.to_path_buf()
+  };
+  for input in [Some(config_file), Some(installer), template].into_iter().flatten() {
+    ensure!(!files::overlaps(&output, input), "Online package output overlaps an input");
+  }
+  if let Some(result) = result {
+    ensure!(
+      result.parent().is_some_and(Path::is_dir)
+        && !files::overlaps(result, &output)
+        && result != config_file
+        && result != installer
+        && template != Some(result),
+      "Invalid online package result file"
+    );
+  }
+  let _lock = lock(&output)?;
+  let artifact = output.join(if template.is_some() {
+    &names.launcher
+  } else {
+    &names.installer
+  });
+  if output.exists() {
+    ensure!(named, "Package output already exists");
+    files::safe_path(&output)?;
+    let inventory = files::delivery_inventory(&output)?;
+    let expected: Vec<_> = if template.is_some() {
+      vec![&names.launcher]
+    } else {
+      vec![&names.installer, &names.yaml]
+    };
+    ensure!(
+      inventory.len() == expected.len() && expected.iter().all(|name| inventory.contains_key(*name)),
+      "Existing online package contains unexpected files"
+    );
+    let temporary = files::temporary()?;
+    let existing = if let Some(template) = template {
+      let bundle = crate::self_extract::Bundle::open(&artifact)?;
+      ensure!(
+        bundle.manifest.template_hash == crate::self_extract::template_hash(template)?,
+        "Existing online launcher template differs"
+      );
+      bundle.extract(temporary.path())?;
+      temporary.path()
+    } else {
+      output.as_path()
+    };
+    ensure!(
+      fs::read_to_string(existing.join(&names.yaml))? == yaml
+        && files::file_hash(&existing.join(&names.installer))? == files::file_hash(installer)?,
+      "Online package identity collision"
+    );
+    return Ok(artifact);
+  }
+  files::safe_path(&output)?;
+  fs::create_dir_all(output.parent().context("Output needs a parent")?)?;
+  let stage = tempfile::Builder::new()
+    .prefix("online-package-")
+    .tempdir_in(output.parent().unwrap())?;
+  fs::copy(installer, stage.path().join(&names.installer))?;
+  files::write_atomic(&stage.path().join(&names.yaml), yaml.as_bytes())?;
+  if let Some(template) = template {
+    let delivery = tempfile::Builder::new()
+      .prefix("online-launcher-")
+      .tempdir_in(output.parent().unwrap())?;
+    crate::self_extract::assemble(
+      template,
+      stage.path(),
+      &names.installer,
+      &package.platform,
+      &package.architecture,
+      &identity,
+      &delivery.path().join(&names.launcher),
+    )?;
+    fs::rename(delivery.path(), &output)?;
+  } else {
+    fs::rename(stage.path(), &output)?;
+  }
+  println!("Created online installer: {}", artifact.display());
+  Ok(artifact)
 }
 
 fn target_modes(
