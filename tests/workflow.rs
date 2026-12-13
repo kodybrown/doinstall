@@ -1,4 +1,7 @@
 mod support;
+#[cfg(windows)]
+#[path = "workflow/windows_registration.rs"]
+mod windows_registration;
 use serde_json::{json, Value};
 use std::{
   fs,
@@ -108,6 +111,26 @@ impl Fixture {
     all.extend(args);
     self.run(&all)
   }
+}
+
+#[test]
+fn windows_registration_is_a_windows_only_package_policy() {
+  let f = Fixture::new();
+  f.configure(|p| {
+    p["platform"] = "linux".into();
+    p["runtime"]["register-with-windows"] = true.into();
+  });
+  let result = f.run(&["--validate"]);
+  assert!(!result.status.success());
+  assert!(String::from_utf8_lossy(&result.stderr).contains("runtime.register-with-windows"));
+  f.configure(|p| {
+    p["platform"] = "windows".into();
+    p["runtime"]["lifecycle"] = json!({"prepare":[{"tool":"example"}]});
+  });
+  let result = f.run(&["--validate"]);
+  assert!(!result.status.success());
+  assert!(String::from_utf8_lossy(&result.stderr).contains("supporting uninstall"));
+  assert!(!f.root.exists());
 }
 
 #[cfg(windows)]

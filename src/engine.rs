@@ -11,6 +11,9 @@ use std::{
   path::{Path, PathBuf},
 };
 
+#[cfg(windows)]
+mod registration;
+
 pub(crate) fn engine_name() -> &'static str {
   engine_name_for(config::platform())
 }
@@ -435,6 +438,8 @@ fn install_payload(config_file: &Path, package: Package, options: &Options) -> R
   } else {
     None
   };
+  #[cfg(windows)]
+  let pending_registration = pending.as_ref().and_then(|r| r.windows_registration_hash.clone());
   // Lock both the previous and requested external launcher directories. Receipt
   // paths are the ownership authority even when an earlier install had no
   // additional-command input; changing preferences does not adopt any files.
@@ -501,6 +506,20 @@ fn install_payload(config_file: &Path, package: Package, options: &Options) -> R
     }
   }
   crate::current::preflight(&root, &package, old.as_ref())?;
+  #[cfg(windows)]
+  let registration = registration::Registration::prepare(
+    &root,
+    &package.application.id,
+    old.as_ref().and_then(|r| r.windows_registration_hash.as_deref()),
+    pending_registration.as_deref(),
+    package.runtime.register_with_windows.then_some((&package, &directory)),
+  )
+  .context("Check Windows application registration")?;
+  #[cfg(windows)]
+  ensure!(
+    !recovering || pending_registration == registration.hash,
+    "Retry the original Windows registration policy to recover"
+  );
   for item in &prepared {
     if fs::symlink_metadata(&item.destination).is_ok() {
       ensure!(
@@ -613,6 +632,8 @@ fn install_payload(config_file: &Path, package: Package, options: &Options) -> R
       target: id.clone(),
     }),
     windows_terminal: old.as_ref().and_then(|r| r.windows_terminal.clone()),
+    #[cfg(windows)]
+    windows_registration_hash: registration.hash.clone(),
   };
   for directory in prepared.iter().filter_map(|p| p.shortcut_directory.as_ref()) {
     let name = as_string(directory);
@@ -674,6 +695,8 @@ fn install_payload(config_file: &Path, package: Package, options: &Options) -> R
     recovering,
   ) {
     if error.is::<crate::current::RevertedValidation>() {
+      #[cfg(windows)]
+      drop(registration);
       if let Some(previous) = old.as_ref().filter(|_| !recovering || receipt.previous.is_some()) {
         let mut restored = previous.clone();
         let selected = if recovering {
@@ -701,6 +724,23 @@ fn install_payload(config_file: &Path, package: Package, options: &Options) -> R
         restored.builds = receipt.builds.clone();
         restored.engine_hash = receipt.engine_hash.clone();
         restored.config_hash = files::hash(&old_yaml);
+        // A retry can observe a committed registry update with pending.yaml
+        // still present. Restore the entry along with the selected build.
+        #[cfg(windows)]
+        if recovering {
+          let registration = registration::Registration::prepare(
+            &root,
+            &restored.app_id,
+            restored.windows_registration_hash.as_deref(),
+            pending_registration.as_deref(),
+            old_package
+              .runtime
+              .register_with_windows
+              .then_some((&old_package, &root.join("app").join(selected))),
+          )?;
+          restored.windows_registration_hash = registration.hash.clone();
+          registration.commit()?;
+        }
         files::write_atomic(&management.join("installer.yaml"), &old_yaml)?;
         files::write_yaml(&management.join("installation.yaml"), &restored)?;
         fs::remove_file(&pending_path)?;
@@ -772,6 +812,8 @@ fn install_payload(config_file: &Path, package: Package, options: &Options) -> R
     receipt.managed_files = workflow.complete()?;
   }
   console::checkpoint("Finalizing installation...", false)?;
+  #[cfg(windows)]
+  registration.commit()?;
   let terminal_result = crate::windows_terminal::apply(&root, &package, &mut receipt);
   let path_result = crate::system_path::apply(&root, &package, options);
   if package.runtime.path.is_none() && config::enabled(&receipt.values, "add-to-path") {
@@ -911,6 +953,15 @@ pub fn uninstall(root: &Path, options: &Options) -> Result<()> {
   // Once removal starts, finish or leave the existing retry journal on failure.
   // UI cancellation is honored only before this first destructive write.
   crate::windows_terminal::preflight_remove(root, &receipt)?;
+  #[cfg(windows)]
+  let registration = registration::Registration::prepare(
+    root,
+    &receipt.app_id,
+    receipt.windows_registration_hash.as_deref(),
+    None,
+    None,
+  )
+  .context("Check Windows application registration before uninstall")?;
   console::checkpoint("Removing owned commands, shortcuts, and builds...", true)?;
   receipt.uninstalling = true;
   files::write_yaml(&management.join("installation.yaml"), &receipt)?;
@@ -946,6 +997,8 @@ pub fn uninstall(root: &Path, options: &Options) -> Result<()> {
       }
     }
   }
+  #[cfg(windows)]
+  registration.commit()?;
   // Windows can rename a running executable out of its installation; its
   // temporary copy remains locked until process exit, never blocking app removal.
   let installed_engine = management.join(engine_name());

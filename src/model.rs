@@ -44,6 +44,9 @@ pub struct Runtime {
   pub commands: Vec<Command>,
   #[serde(default)]
   pub shortcuts: Vec<Shortcut>,
+  /// Package policy, independent of installer inputs and shortcut choices.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub register_with_windows: bool,
   #[serde(default)]
   pub settings: Vec<String>,
   /// Initialize mutable application settings outside immutable builds. Existing
@@ -255,6 +258,9 @@ pub struct Receipt {
   pub current: Option<CurrentReceipt>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub windows_terminal: Option<WindowsTerminalReceipt>,
+  #[cfg(windows)]
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub windows_registration_hash: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

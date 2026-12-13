@@ -8,6 +8,10 @@ creates owned commands/shortcuts, and retains an uninstaller. It works without
 dotask, .NET, or a language SDK on the destination machine; applications may have
 their own runtime requirements.
 
+Windows packages can [register the application](docs/INSTALLATION.md#windows-app-registration)
+in Programs and Features (`appwiz.cpl`) and Installed apps for the current user.
+The developer enables this in `installer.yaml` with `runtime.register-with-windows: true`.
+
 Windows x64 recipes can also acquire a checksum-verified GitHub release ZIP at
 installation time, activate a receipt-owned `current` junction, and select user
 or system PATH scope and command precedence. See the [online installer contract](docs/INSTALLATION.md#online-github-zip-sources-windows-x64)

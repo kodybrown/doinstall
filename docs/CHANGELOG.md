@@ -1051,3 +1051,16 @@ shared Codex instructions before changing the project.
   whitespace checks. Checked 27 local documentation links and confirmed the
   inspected executable reports 0.3.1. Native other-platform execution and
   interactive acceptance were not repeated.
+
+### 2026-12-13 Add developer-controlled Windows app registration
+
+- Windows packages can set `runtime.register-with-windows: true` to list the
+  app for the installing user in Programs and Features and Installed apps.
+  The option defaults to off and adds no setup prompt or command-line choice.
+- Link the entry to the retained uninstaller and active icon. Track ownership
+  in the receipt, update the listing on upgrade, and remove it on uninstall
+  or when a later package disables registration. Refuse foreign or changed keys.
+- Windows x64 build and focused verification passed five registration and
+  three installation-root tests, formatting, strict Clippy, executable and
+  shim inspection, and whitespace checks. Windows Shell listed a disposable
+  app in Programs and Features and removed it after interactive uninstall.

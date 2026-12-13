@@ -277,6 +277,7 @@ runtime:
   theme: default           # optional; currently the only supported theme
   interactive: true
   confirm-cancel: true      # dialog cancellation confirmation; defaults to true
+  register-with-windows: true  # optional per-user Programs and Features entry
   commands:
     - name: example
       executable: example.exe
@@ -431,6 +432,39 @@ documents/backups must not be declared as settings. Destination locks coordinate
 different application installations, and recorded ownership survives pending
 activation retries. If a process terminates between creation and recording
 ownership, the file is conservatively preserved as unowned on retry.
+
+## Windows app registration
+
+To list an application in **Programs and Features** (`appwiz.cpl`) and
+**Settings → Apps → Installed apps** for the current user, add this field to
+the existing `runtime` mapping in `installer.yaml`.
+
+```yaml
+runtime:
+  register-with-windows: true
+```
+
+The default is `false`. This is a developer decision for the package. The
+installer has no registration prompt, checkbox, CLI switch, or `--set` input.
+Registration works with interactive and unattended installation. It requires
+a Windows target that supports ordinary uninstall. Lifecycle-managed packages
+cannot enable it. Packaging and `--validate` leave the registry untouched.
+
+The listing uses `application.name`, `application.version`, and
+`application.author` (publisher), plus the resolved installation directory.
+The first declared shortcut supplies its icon or executable, even if the user
+skips shortcut creation. Without shortcuts, the first command supplies its
+executable. The icon follows `current` when configured, otherwise the active
+build. Windows **Uninstall** runs the retained `installer\installer.exe` with
+`uninstall --interactive`. The quiet uninstall command preserves settings.
+
+DoInstall creates one key per application ID and installation directory under
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall`. Run updates and
+uninstall as the installing user. Reinstalling refreshes the same entry or
+recreates a missing one. An update that omits the option or sets it to `false`
+removes the owned entry, as does uninstall. The receipt records a hash of the
+registry values. An unowned key or unexpected change blocks replacement and
+removal before application files are changed.
 
 ## Online GitHub ZIP sources (Windows x64)
 
@@ -970,7 +1004,8 @@ without a valid YAML receipt is never adopted, even if it contains dotask files.
 Use a fresh installation root and unused command destinations, or manually remove
 the previous installation and its launchers before using those locations again.
 The new installer does not uninstall installations created by the previous engine.
-There is no Windows Installed Apps registration or Inno Setup dependency.
+Windows packages can enable [app registration](#windows-app-registration).
+The retained uninstaller works independently of registration and Inno Setup.
 
 ## Optional terminal window presentation
 

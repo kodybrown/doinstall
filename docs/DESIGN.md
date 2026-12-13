@@ -13,8 +13,9 @@ The implemented interface and native acceptance limits are documented in
   archive its output. Packaging and installation work with non-.NET payloads.
   Dotask's optional `_/doinstall/*` adapters are consumers of this ordinary CLI;
   their task management and project acceptance belong to dotask.
-- Use a generic Rust installer, without an Inno Setup dependency or Windows
-  Installed Apps integration. Retain the existing bundled Windows command shims;
+- Use a generic Rust installer without an Inno Setup dependency. Windows packages
+  can opt into [per-user app registration](INSTALLATION.md#windows-app-registration)
+  through developer policy. Retain the existing bundled Windows command shims;
   consumers do not rebuild them. Ordinary application installations support
   automated uninstall; lifecycle-managed services require an explicit cleanup workflow.
 - Distribute a platform/architecture-specific executable, same-basename YAML,

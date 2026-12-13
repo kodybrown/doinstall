@@ -10,6 +10,22 @@ use std::{
 
 pub fn validate(package: &Package) -> Result<()> {
   crate::windows_terminal::validate(package)?;
+  if package.runtime.register_with_windows {
+    ensure!(
+      package.platform == "windows" && package.runtime.lifecycle.is_empty(),
+      "runtime.register-with-windows requires a Windows package supporting uninstall"
+    );
+    for text in [
+      &package.application.name,
+      &package.application.version,
+      &package.application.author,
+    ] {
+      ensure!(
+        !text.chars().any(char::is_control) && text.encode_utf16().count() < 32768,
+        "Invalid Windows registration name, version or author"
+      );
+    }
+  }
   for relative in &package.runtime.preserve_files {
     let path = files::relative(relative)?;
     ensure!(
