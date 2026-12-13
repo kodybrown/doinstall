@@ -47,8 +47,6 @@ pub fn prepare(
   values: &BTreeMap<String, serde_json::Value>,
   stage: &Path,
 ) -> Result<Vec<Prepared>> {
-  let selected = package.runtime.activation.as_ref().map(|a| root.join(&a.name));
-  let build = selected.as_deref().unwrap_or(build);
   let mut result = Vec::new();
   let mut destinations = HashSet::new();
   let mut add = |source: PathBuf, destination: PathBuf, shortcut_directory: Option<PathBuf>| -> Result<()> {
@@ -84,7 +82,8 @@ pub fn prepare(
         add(source.clone(), directory.join(format!("{}.exe", command.name)), None)?;
         let sidecar = source.with_extension("shim");
         ensure!(!target.to_string_lossy().contains(['"', '\n', '\r']), "Invalid shim target");
-        fs::write(&sidecar, format!("path = \"{}\"\n", target.display()))?;
+        let native_target = target.to_string_lossy().replace('/', "\\");
+        fs::write(&sidecar, format!("path = \"{native_target}\"\n"))?;
         add(sidecar, directory.join(format!("{}.shim", command.name)), None)?;
       }
       #[cfg(unix)]
@@ -275,14 +274,11 @@ fn shortcut_file(output: &Path, build: &Path, shortcut: &Shortcut) -> Result<()>
   } else {
     ensure!(
       shortcut.arguments.is_empty() && shortcut.working_directory.is_none() && shortcut.icon.is_none(),
-      "macOS aliases use the app bundle's icon and launch defaults; custom arguments require a terminal shortcut"
+      "macOS GUI links use the app bundle's icon and launch defaults; custom arguments require a terminal shortcut"
     );
-    let result = std::process::Command::new("/usr/bin/osascript").args(["-e", "on run argv\ntell application \"Finder\" to make new alias file at POSIX file (item 2 of argv) to POSIX file (item 1 of argv) with properties {name:item 3 of argv}\nend run", &target.to_string_lossy(), &output.parent().unwrap().to_string_lossy(), &output.file_name().unwrap().to_string_lossy()]).output()?;
-    ensure!(
-      result.status.success(),
-      "Cannot create macOS alias: {}",
-      String::from_utf8_lossy(&result.stderr)
-    );
+    // A Finder alias can bind to a specific bundle and requires it to exist
+    // during staging. A symlink preserves the literal current path.
+    std::os::unix::fs::symlink(target, output)?;
   }
   Ok(())
 }
@@ -310,8 +306,7 @@ pub fn apply(prepared: &[Prepared], previous: &[OwnedFile]) -> Result<Vec<OwnedF
         == desired
     {
       // The application command may be waiting in this very shim while
-      // its installer runs. Identical launchers need no replacement; only
-      // their sidecars change when a new immutable build is activated.
+      // its installer runs. Identical launchers and sidecars stay in place.
       result.push(desired);
       continue;
     }

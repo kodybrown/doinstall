@@ -133,7 +133,7 @@ fn entry_tracks_upgrades_retry_and_retained_uninstall() {
   assert_eq!(key.text("Publisher"), "Example 日本語");
   assert_eq!(key.text("InstallLocation"), f.root.to_str().unwrap());
   assert_eq!(key.text("DisplayVersion"), "1.0.0");
-  let icon = f.root.join("app").join(f.receipt()["active"].as_str().unwrap()).join("app.ico");
+  let icon = f.root.join("current").join("app.ico");
   assert_eq!(key.text("DisplayIcon"), format!("\"{}\",0", icon.display()));
   assert_eq!(
     key.text("UninstallString"),
@@ -150,7 +150,7 @@ fn entry_tracks_upgrades_retry_and_retained_uninstall() {
   f.configure(|p| p["runtime"]["shortcuts"] = serde_json::json!([]));
   f.good(&[]);
   assert_eq!(key.text("DisplayVersion"), "2.0.0");
-  assert!(key.text("DisplayIcon").ends_with("\\probe.exe\",0"));
+  assert!(key.text("DisplayIcon").ends_with("\\current\\probe.exe\",0"));
   // Simulate interruption between committing the key and replacing the receipt.
   fs::copy(&receipt, management.join("pending.yaml")).unwrap();
   fs::write(&receipt, original).unwrap();

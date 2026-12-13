@@ -14,8 +14,7 @@ pub fn apply(root: &Path, package: &Package, options: &config::Options) -> Resul
     !options.values.contains_key("add-to-path"),
     "Use runtime.path instead of add-to-path; false is accepted only as an explicit opt-out"
   );
-  let activation = package.runtime.activation.as_ref().context("Missing current activation")?;
-  let directory = root.join(&activation.name);
+  let directory = root.join(package.runtime.activation_name());
   #[cfg(windows)]
   {
     let system = policy.scope == "system";
@@ -97,7 +96,7 @@ pub fn helper(arguments: &[String]) -> Result<()> {
   let package: Package = files::read_yaml(&root.join("app").join(&current.target).join("installer.yaml"))?;
   crate::checks::validate(&package)?;
   ensure!(
-    package.runtime.activation.as_ref().is_some_and(|a| a.name == current.name),
+    package.runtime.activation_name() == current.name,
     "Receipt activation name does not match the recipe"
   );
   let policy = package.runtime.path.as_ref().context("No PATH policy")?;

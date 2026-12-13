@@ -13,7 +13,7 @@ pub fn validate(package: &Package) -> Result<()> {
     return Ok(());
   };
   ensure!(
-    package.platform == "windows" && package.runtime.activation.is_some(),
+    package.platform == "windows",
     "Windows Terminal integration requires Windows current activation"
   );
   let guid = policy
@@ -190,8 +190,7 @@ pub fn apply(root: &Path, package: &Package, receipt: &mut Receipt) -> Result<()
     .windows_terminal
     .as_ref()
     .context("No Windows Terminal policy")?;
-  let activation = package.runtime.activation.as_ref().context("Missing current activation")?;
-  let selected = root.join(&activation.name);
+  let selected = root.join(package.runtime.activation_name());
   let executable = selected.join(&policy.executable);
   let directory = config::path(&receipt.values, "windows-terminal-fragments-dir")?;
   ensure!(

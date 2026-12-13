@@ -1071,3 +1071,16 @@ shared Codex instructions before changing the project.
   `junction 2.1.0` crate. Keep the missing-license check for other dependencies.
 - Windows x64 package acceptance passed. The archived file matched the crate
   byte for byte and appeared in `THIRD-PARTY.json`.
+
+### 2026-12-13 Make current the default application link
+
+- Create a receipt-owned `current` junction on Windows and symlink on Linux and
+  macOS. Root and additional commands, shortcut targets, icons and working
+  directories follow the active build. macOS GUI shortcuts use symlinks.
+- Update recognized installations with direct launchers when the link name is
+  free. Refuse unowned links and modified launchers. Keep build identities
+  unchanged and resolve builder tool queries to the physical build.
+- Windows x64 and Debian WSL x64 focused checks passed for upgrades, command
+  launch, ownership, interrupted activation, pruning and uninstall. Windows
+  checks also covered Start Menu links, registration and validation recovery.
+  The macOS ARM64 binaries and tests passed cross-target type checking.

@@ -79,6 +79,10 @@ pub(crate) fn load_receipt(root: &Path) -> Result<Receipt> {
   );
   files::name(&receipt.app_id)?;
   files::name(&receipt.active)?;
+  if let Some(current) = &receipt.current {
+    files::name(&current.name)?;
+    ensure!(current.target == receipt.active, "Current and active build disagree");
+  }
   for build in receipt.builds.keys() {
     files::name(build)?;
   }
@@ -324,7 +328,8 @@ fn install_payload(config_file: &Path, package: Package, options: &Options) -> R
     settings.push(expanded);
   }
   let prepared_dir = files::temporary()?;
-  let prepared = launchers::prepare(&package, &root, &directory, &values, prepared_dir.path())?;
+  let selected = root.join(package.runtime.activation_name());
+  let prepared = launchers::prepare(&package, &root, &selected, &values, prepared_dir.path())?;
   for setting in &settings {
     ensure!(
       !prepared.iter().any(|p| files::overlaps(Path::new(setting), &p.destination)),
@@ -505,14 +510,14 @@ fn install_payload(config_file: &Path, package: Package, options: &Options) -> R
       }
     }
   }
-  crate::current::preflight(&root, &package, old.as_ref())?;
+  crate::current::preflight(&root, &package, old.as_ref(), &id)?;
   #[cfg(windows)]
   let registration = registration::Registration::prepare(
     &root,
     &package.application.id,
     old.as_ref().and_then(|r| r.windows_registration_hash.as_deref()),
     pending_registration.as_deref(),
-    package.runtime.register_with_windows.then_some((&package, &directory)),
+    package.runtime.register_with_windows.then_some((&package, &selected)),
   )
   .context("Check Windows application registration")?;
   #[cfg(windows)]
@@ -627,8 +632,8 @@ fn install_payload(config_file: &Path, package: Package, options: &Options) -> R
     config_hash,
     uninstalling: false,
     managed_files: old.as_ref().map(|r| r.managed_files.clone()).unwrap_or_default(),
-    current: package.runtime.activation.as_ref().map(|a| CurrentReceipt {
-      name: a.name.clone(),
+    current: Some(CurrentReceipt {
+      name: package.runtime.activation_name().into(),
       target: id.clone(),
     }),
     windows_terminal: old.as_ref().and_then(|r| r.windows_terminal.clone()),
@@ -708,19 +713,17 @@ fn install_payload(config_file: &Path, package: Package, options: &Options) -> R
         let old_yaml = fs::read(&old_config_path)?;
         let old_package: Package = files::read_yaml(&old_config_path)?;
         let stage = files::temporary()?;
-        let old_prepared = launchers::prepare(
-          &old_package,
-          &root,
-          &root.join("app").join(selected),
-          &restored.values,
-          stage.path(),
-        )?;
+        // Restore the layout actually owned before activation. A receipt
+        // without a current link still has direct, build-specific launchers.
+        let old_target = if let Some(current) = &mut restored.current {
+          current.target = selected.clone();
+          root.join(&current.name)
+        } else {
+          root.join("app").join(selected)
+        };
+        let old_prepared = launchers::prepare(&old_package, &root, &old_target, &restored.values, stage.path())?;
         restored.launchers = launchers::apply(&old_prepared, &restored.launchers)?;
         restored.active = selected.clone();
-        restored.current = old_package.runtime.activation.as_ref().map(|a| CurrentReceipt {
-          name: a.name.clone(),
-          target: selected.clone(),
-        });
         restored.builds = receipt.builds.clone();
         restored.engine_hash = receipt.engine_hash.clone();
         restored.config_hash = files::hash(&old_yaml);
@@ -733,10 +736,7 @@ fn install_payload(config_file: &Path, package: Package, options: &Options) -> R
             &restored.app_id,
             restored.windows_registration_hash.as_deref(),
             pending_registration.as_deref(),
-            old_package
-              .runtime
-              .register_with_windows
-              .then_some((&old_package, &root.join("app").join(selected))),
+            old_package.runtime.register_with_windows.then_some((&old_package, &old_target)),
           )?;
           restored.windows_registration_hash = registration.hash.clone();
           registration.commit()?;

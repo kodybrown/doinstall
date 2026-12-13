@@ -3,8 +3,10 @@
 A lightweight, cross-platform installer built in Rust.
 
 Doinstall assembles application files and resolved YAML into an independent
-installer directory or one ZIP self-extracting launcher. Its destination runtime installs immutable versioned builds,
-creates owned commands/shortcuts, and retains an uninstaller. It works without
+installer directory or one ZIP self-extracting launcher. Its destination runtime
+installs immutable versioned builds and retains an uninstaller. Commands and
+shortcuts follow [`current`](docs/INSTALLATION.md#managed-current-links-and-validation),
+a junction on Windows and a symlink on Linux and macOS. It works without
 dotask, .NET, or a language SDK on the destination machine; applications may have
 their own runtime requirements.
 
@@ -13,8 +15,8 @@ in Programs and Features (`appwiz.cpl`) and Installed apps for the current user.
 The developer enables this in `installer.yaml` with `runtime.register-with-windows: true`.
 
 Windows x64 recipes can also acquire a checksum-verified GitHub release ZIP at
-installation time, activate a receipt-owned `current` junction, and select user
-or system PATH scope and command precedence. See the [online installer contract](docs/INSTALLATION.md#online-github-zip-sources-windows-x64)
+installation time and select user or system PATH scope and command precedence.
+See the [online installer contract](docs/INSTALLATION.md#online-github-zip-sources-windows-x64)
 and [verification record](docs/VERIFICATION.md). Optional [Windows Terminal
 integration](docs/INSTALLATION.md#windows-terminal-profiles) adds an owned profile
 and offers a separate default-profile choice while preserving JSONC settings.

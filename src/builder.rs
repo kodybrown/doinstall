@@ -36,11 +36,9 @@ fn main() {
 }
 fn executable_directory() -> Result<PathBuf> {
   let executable = std::env::current_exe()?;
-  // Unix command links may be returned literally by current_exe (notably on
-  // macOS). Resolve the builder itself before locating its real tool siblings;
-  // payload/destination paths still retain their independent no-links checks.
-  #[cfg(unix)]
-  let executable = std::fs::canonicalize(executable)?;
+  // Resolve command links and the current junction so a tool snapshot keeps
+  // referring to one immutable build even after a subsequent upgrade.
+  let executable = files::absolute(&executable, &std::env::current_dir()?)?;
   Ok(executable.parent().context("Builder has no directory")?.to_path_buf())
 }
 fn run() -> Result<()> {

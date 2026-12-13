@@ -25,13 +25,7 @@ fn entries(root: &Path, package: &Package, build: &Path) -> Result<Values> {
     .map(|s| s.icon.as_ref().unwrap_or(&s.executable))
     .or_else(|| runtime.commands.first().map(|c| &c.executable))
     .context("Windows registration requires an application entry point")?;
-  let directory = runtime.activation.as_ref().map(|a| root.join(&a.name));
-  let icon = directory
-    .as_deref()
-    .unwrap_or(build)
-    .join(icon)
-    .to_string_lossy()
-    .replace('/', "\\");
+  let icon = build.join(icon).to_string_lossy().replace('/', "\\");
   let installer = root.join("installer").join(super::engine_name());
   let command = format!("\"{}\" uninstall", installer.display());
   let mut values = Values::new();

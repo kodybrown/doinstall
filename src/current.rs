@@ -1,4 +1,4 @@
-//! Receipt-owned directory activation. Never traverse a junction while deleting it.
+//! Receipt-owned directory activation. Never traverse a link while deleting it.
 use crate::{checks, config, files, model::*};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -30,8 +30,9 @@ fn target_path(root: &Path, id: &str) -> Result<PathBuf> {
   Ok(target)
 }
 fn target_id(root: &Path, target: &Path) -> Result<String> {
-  let physical = files::absolute(target, root)?;
-  let relative = physical
+  // Staging and live links have different parents. Require the direct,
+  // absolute build path so renaming a staged link cannot change its meaning.
+  let relative = target
     .strip_prefix(root.join("app"))
     .context("current must target an owned build beneath app/")?;
   ensure!(relative.components().count() == 1, "current must target one build directory");
@@ -55,25 +56,31 @@ fn read_link(path: &Path) -> Result<Option<PathBuf>> {
     }
   }
 }
-#[cfg(not(windows))]
-fn read_link(_: &Path) -> Result<Option<PathBuf>> {
-  anyhow::bail!("Junction activation requires Windows")
+#[cfg(unix)]
+fn read_link(path: &Path) -> Result<Option<PathBuf>> {
+  match fs::read_link(path) {
+    Ok(target) => Ok(Some(target)),
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+    Err(error) => Err(error).with_context(|| format!("Expected a symbolic link at {}", path.display())),
+  }
 }
 #[cfg(windows)]
 fn create(target: &Path, link: &Path) -> Result<()> {
   junction::create(target, link).context("Create current junction")
 }
-#[cfg(not(windows))]
-fn create(_: &Path, _: &Path) -> Result<()> {
-  anyhow::bail!("Junction activation requires Windows")
+#[cfg(unix)]
+fn create(target: &Path, link: &Path) -> Result<()> {
+  std::os::unix::fs::symlink(target, link).context("Create current symlink")
 }
 fn unlink(root: &Path, path: &Path, expected: &str) -> Result<()> {
   if let Some(target) = read_link(path)? {
     ensure!(
       target_id(root, &target)? == expected,
-      "Activation junction changed: {}",
+      "Activation link changed: {}",
       path.display()
     );
+    #[cfg(unix)]
+    fs::remove_file(path)?;
     #[cfg(windows)]
     {
       junction::delete(path)?;
@@ -86,23 +93,17 @@ fn unlink(root: &Path, path: &Path, expected: &str) -> Result<()> {
 }
 
 pub fn reconcile(root: &Path, old: &mut Receipt, package: &Package, options: &config::Options) -> Result<()> {
-  let Some(activation) = &package.runtime.activation else {
-    ensure!(
-      old.current.is_none(),
-      "An installation using current requires its original activation policy"
-    );
+  let Some(recorded) = &old.current else {
+    // Preflight requires an unused link location for these installations.
     return Ok(());
   };
-  let recorded = old
-    .current
-    .as_ref()
-    .context("Existing installation does not own a current junction")?;
-  ensure!(recorded.name == activation.name, "Cannot rename an owned activation directory");
+  let name = package.runtime.activation_name();
+  ensure!(recorded.name == name, "Cannot rename an owned activation directory");
   if root.join("installer/current-pending.yaml").exists() || root.join("installer/pending.yaml").exists() {
     return Ok(());
   }
-  let path = root.join(&activation.name);
-  let target = read_link(&path)?.context("Owned current junction is missing")?;
+  let path = root.join(name);
+  let target = read_link(&path)?.context("Owned current link is missing")?;
   let selected = target_id(root, &target)?;
   let expected = old.builds.get(&selected).context("current targets an unowned build")?;
   crate::engine::read_build(root, &selected, expected, false)?;
@@ -119,36 +120,22 @@ pub fn reconcile(root: &Path, old: &mut Receipt, package: &Package, options: &co
     )?;
     old.active = selected.clone();
     old.current = Some(CurrentReceipt {
-      name: activation.name.clone(),
+      name: name.into(),
       target: selected,
     });
   }
   Ok(())
 }
 
-fn junction_directory(path: &Path) -> Result<bool> {
-  #[cfg(windows)]
-  {
-    Ok(junction::exists(path)?)
-  }
-  #[cfg(not(windows))]
-  {
-    let _ = path;
-    Ok(false)
-  }
-}
-
-pub fn preflight(root: &Path, package: &Package, old: Option<&Receipt>) -> Result<()> {
-  let Some(activation) = &package.runtime.activation else {
-    return Ok(());
-  };
+pub fn preflight(root: &Path, package: &Package, old: Option<&Receipt>, requested: &str) -> Result<()> {
   files::safe_path(root)?;
   if root.join("installer/current-pending.yaml").exists() {
+    ensure!(root.join("installer/pending.yaml").exists(), "Unowned activation journal");
     return Ok(());
   }
-  let actual = read_link(&root.join(&activation.name))?;
-  if old.is_none() {
-    ensure!(actual.is_none(), "Unowned current junction already exists");
+  let actual = read_link(&root.join(package.runtime.activation_name()))?;
+  if old.is_none_or(|r| r.current.is_none()) && !root.join("installer/pending.yaml").exists() {
+    ensure!(actual.is_none(), "Unowned current link already exists");
   }
   if let Some(target) = actual {
     let id = target_id(root, &target)?;
@@ -156,11 +143,19 @@ pub fn preflight(root: &Path, package: &Package, old: Option<&Receipt>) -> Resul
       old.is_some_and(|r| r.builds.contains_key(&id)),
       "current targets an unowned build"
     );
+    if id == requested {
+      return Ok(());
+    }
+  }
+  // Report running applications before writing any update state. Recheck
+  // during the switch in case a process starts while staging the new build.
+  if old.is_some() {
+    ensure_not_running(root)?;
   }
   Ok(())
 }
 
-/// A transaction survives the two renames. Only its original target and the
+/// A transaction survives the link switch. Only its original target and the
 /// verified requested build are eligible during recovery; unrelated state stops.
 pub fn activate(
   root: &Path,
@@ -169,9 +164,7 @@ pub fn activate(
   before: Option<&CurrentReceipt>,
   recovering: bool,
 ) -> Result<()> {
-  let Some(current) = &receipt.current else {
-    return Ok(());
-  };
+  let current = receipt.current.as_ref().context("Missing current link receipt")?;
   let management = root.join("installer");
   let journal = management.join("current-pending.yaml");
   let next = management.join("current-new");
@@ -199,7 +192,7 @@ pub fn activate(
     }
     let transaction = Transaction {
       name: current.name.clone(),
-      before: if recovering && actual_before.as_deref() == Some(&current.target) {
+      before: if recovering && actual_before.as_deref() == Some(&current.target) && before.is_some() {
         receipt.previous.clone()
       } else {
         actual_before
@@ -209,8 +202,10 @@ pub fn activate(
     files::write_yaml(&journal, &transaction)?;
     transaction
   };
+  #[cfg(windows)]
   for staging in [&next, &previous, &link] {
-    if fs::symlink_metadata(staging).is_ok() && !junction_directory(staging)? {
+    if fs::symlink_metadata(staging).is_ok() && !junction::exists(staging)? {
+      files::safe_path(staging)?;
       ensure!(
         staging.is_dir() && fs::read_dir(staging)?.next().transpose()?.is_none(),
         "Unexpected activation staging contents"
@@ -238,9 +233,12 @@ pub fn activate(
       create(&target_path(root, &transaction.after)?, &next)?;
     }
     ensure!(
-      target_id(root, &read_link(&next)?.context("Missing staged junction")?)? == transaction.after,
+      target_id(root, &read_link(&next)?.context("Missing staged link")?)? == transaction.after,
       "Staged current target changed"
     );
+    // Unix rename replaces the symlink atomically. Windows must move the
+    // existing junction aside first, so keep its name in the recovery journal.
+    #[cfg(windows)]
     if let Some(actual) = &actual {
       ensure!(read_link(&previous)?.is_none(), "Previous activation junction already exists");
       ensure!(
@@ -249,12 +247,13 @@ pub fn activate(
       );
       fs::rename(&link, &previous).context("Close shells using current before activation")?;
     }
-    fs::rename(&next, &link).context("Activate current junction; retry the installer to recover")?;
+    fs::rename(&next, &link).context("Activate current link; retry the installer to recover")?;
   }
   if let Err(error) = checks::validate_execution(package, &link) {
     unlink(root, &link, &transaction.after)?;
     if let Some(id) = &transaction.before {
-      if read_link(&previous)?.is_some() {
+      if let Some(target) = read_link(&previous)? {
+        ensure!(target_id(root, &target)? == *id, "Previous activation target changed");
         fs::rename(&previous, &link)?;
       } else {
         create(&target_path(root, id)?, &link)?;
@@ -285,7 +284,7 @@ pub fn remove(root: &Path, receipt: &Receipt) -> Result<()> {
 }
 
 pub fn verify_selected(root: &Path, current: &CurrentReceipt) -> Result<()> {
-  let actual = read_link(&root.join(&current.name))?.context("current junction is missing")?;
+  let actual = read_link(&root.join(&current.name))?.context("current link is missing")?;
   ensure!(
     target_id(root, &actual)? == current.target,
     "current does not select its recorded build"

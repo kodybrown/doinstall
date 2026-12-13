@@ -19,7 +19,6 @@ struct Fixture {
 impl Fixture {
   #[cfg(windows)]
   fn enable_terminal(&self, make_default: bool) -> (PathBuf, PathBuf, Vec<u8>) {
-    self.enable_current();
     let fragments = self._temp.path().join("Terminal fragments");
     let settings = self._temp.path().join("Terminal/settings.json");
     fs::create_dir(settings.parent().unwrap()).unwrap();
@@ -261,7 +260,7 @@ fn current_start_menu_shortcut_and_embedded_icon_follow_the_junction_across_upda
       UI::Shell::{IShellLinkW, ShellLink, SLGP_RAWPATH},
     },
   };
-  fn read_shortcut(path: &std::path::Path) -> (PathBuf, PathBuf, i32) {
+  fn read_shortcut(path: &std::path::Path) -> (PathBuf, PathBuf, i32, PathBuf) {
     unsafe {
       CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
       let result = {
@@ -271,20 +270,21 @@ fn current_start_menu_shortcut_and_embedded_icon_follow_the_junction_across_upda
         persist.Load(PCWSTR(filename.as_ptr()), STGM_READ).unwrap();
         let mut target = vec![0u16; 32768];
         let mut icon = vec![0u16; 32768];
+        let mut work = vec![0u16; 32768];
         let mut index = -1;
         link.GetPath(&mut target, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32).unwrap();
         link.GetIconLocation(&mut icon, &mut index).unwrap();
+        link.GetWorkingDirectory(&mut work).unwrap();
         let path = |buffer: &[u16]| {
           PathBuf::from(String::from_utf16(&buffer[..buffer.iter().position(|c| *c == 0).unwrap()]).unwrap())
         };
-        (path(&target), path(&icon), index)
+        (path(&target), path(&icon), index, path(&work))
       };
       CoUninitialize();
       result
     }
   }
   let f = Fixture::new();
-  f.enable_current();
   let menu = f._temp.path().join("Disposable Start Menu");
   fs::create_dir(&menu).unwrap();
   fs::write(menu.join("unrelated.txt"), "keep").unwrap();
@@ -297,8 +297,9 @@ fn current_start_menu_shortcut_and_embedded_icon_follow_the_junction_across_upda
   for version in ["1.0.0", "2.0.0"] {
     f.update(version);
     f.good(&[]);
-    let (target, icon, index) = read_shortcut(&menu.join("PowerShell.lnk"));
+    let (target, icon, index, work) = read_shortcut(&menu.join("PowerShell.lnk"));
     assert_eq!(target, f.root.join("current/probe.exe"));
+    assert_eq!(work, f.root.join("current"));
     assert_eq!(icon, target);
     assert_eq!(index, 0);
   }
@@ -307,20 +308,44 @@ fn current_start_menu_shortcut_and_embedded_icon_follow_the_junction_across_upda
   assert_eq!(fs::read_to_string(menu.join("unrelated.txt")).unwrap(), "keep");
 }
 
-#[cfg(windows)]
 #[test]
 fn current_installs_updates_reuses_and_uninstalls_without_touching_path() {
   let f = Fixture::new();
-  f.enable_current();
+  let executable = if cfg!(windows) { "probe.exe" } else { "probe" };
+  fs::create_dir(f.payload.join("server")).unwrap();
+  fs::rename(f.payload.join(executable), f.payload.join("server").join(executable)).unwrap();
+  f.configure(|p| {
+    p["runtime"]["commands"][0]["executable"] = format!("server/{executable}").into();
+    p["runtime"]["shortcuts"] = json!([]);
+  });
   f.good(&[]);
   let first = f.receipt()["active"].as_str().unwrap().to_owned();
+  #[cfg(windows)]
   assert!(junction::exists(f.root.join("current")).unwrap());
+  #[cfg(unix)]
+  assert_eq!(fs::read_link(f.root.join("current")).unwrap(), f.root.join("app").join(&first));
   assert_eq!(
     fs::canonicalize(f.root.join("current")).unwrap(),
     fs::canonicalize(f.root.join("app").join(&first)).unwrap()
   );
-  let sidecar = fs::read_to_string(f.root.join("probe.shim")).unwrap();
-  assert!(sidecar.contains("current\\probe.exe"));
+  let check_commands = || {
+    for location in [&f.root, &f.bin] {
+      #[cfg(windows)]
+      assert_eq!(
+        fs::read_to_string(location.join("probe.shim")).unwrap(),
+        format!(
+          "path = \"{}\"\n",
+          f.root.join("current").join("server").join(executable).display()
+        )
+      );
+      #[cfg(unix)]
+      assert_eq!(
+        fs::read_link(location.join("probe")).unwrap(),
+        f.root.join("current/server/probe")
+      );
+    }
+  };
+  check_commands();
   f.good(&[]);
   assert_eq!(f.receipt()["active"], first);
   f.update("2.0.0");
@@ -333,13 +358,98 @@ fn current_installs_updates_reuses_and_uninstalls_without_touching_path() {
     fs::canonicalize(f.root.join("current")).unwrap(),
     fs::canonicalize(f.root.join("app").join(second)).unwrap()
   );
-  assert_eq!(fs::read_to_string(f.root.join("probe.shim")).unwrap(), sidecar);
+  assert_eq!(f.receipt()["current"]["target"], f.receipt()["active"]);
+  check_commands();
   f.update("3.0.0");
-  f.good(&[]);
+  f.good(&["--prune-old-versions"]);
+  assert!(!f.root.join("app").join(first).exists());
+  check_commands();
+  assert!(Command::new(f.bin.join(executable))
+    .arg("--help")
+    .output()
+    .unwrap()
+    .status
+    .success());
   assert!(!f.root.join("installer/current-old").exists());
   let result = f.uninstall(&[]);
   assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
   assert!(!f.root.exists());
+}
+
+#[test]
+fn current_update_creates_a_missing_unowned_link_but_never_adopts_one() {
+  let f = Fixture::new();
+  f.good(&[]);
+  // Reproduce a valid receipt with direct commands and no activation link.
+  let mut receipt = f.receipt();
+  receipt.as_object_mut().unwrap().remove("current");
+  let build = f.root.join("app").join(receipt["active"].as_str().unwrap());
+  for file in receipt["launchers"].as_array_mut().unwrap() {
+    let path = PathBuf::from(file["path"].as_str().unwrap());
+    #[cfg(windows)]
+    if path.extension().unwrap() == "shim" {
+      use sha2::{Digest, Sha256};
+      let contents = format!("path = \"{}\"\n", build.join("probe.exe").display());
+      fs::write(&path, &contents).unwrap();
+      file["hash"] = format!("{:x}", Sha256::digest(contents)).into();
+    }
+    #[cfg(unix)]
+    {
+      fs::remove_file(&path).unwrap();
+      std::os::unix::fs::symlink(build.join("probe"), &path).unwrap();
+      file["link"] = build.join("probe").to_str().unwrap().into();
+    }
+  }
+  let record = f.root.join("installer/installation.yaml");
+  fs::write(&record, serde_saphyr::to_string(&receipt).unwrap()).unwrap();
+  f.update("2.0.0");
+  let result = f.run(&[]);
+  assert!(!result.status.success());
+  assert!(String::from_utf8_lossy(&result.stderr).contains("Unowned current link"));
+  assert_eq!(f.receipt(), receipt);
+  assert!(!f.root.join("installer/pending.yaml").exists());
+  #[cfg(windows)]
+  fs::remove_dir(f.root.join("current")).unwrap();
+  #[cfg(unix)]
+  fs::remove_file(f.root.join("current")).unwrap();
+  f.good(&[]);
+  assert_eq!(f.receipt()["previous"], receipt["active"]);
+  assert_eq!(f.receipt()["current"]["target"], f.receipt()["active"]);
+  #[cfg(windows)]
+  assert!(fs::read_to_string(f.bin.join("probe.shim"))
+    .unwrap()
+    .contains("current\\probe.exe"));
+  #[cfg(unix)]
+  assert_eq!(fs::read_link(f.bin.join("probe")).unwrap(), f.root.join("current/probe"));
+  assert!(f.uninstall(&[]).status.success());
+}
+
+#[test]
+fn current_command_name_collision_is_rejected_before_installation() {
+  let f = Fixture::new();
+  f.configure(|p| p["runtime"]["commands"][0]["name"] = "current".into());
+  assert!(!f.run(&[]).status.success());
+  assert!(!f.root.exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn current_gui_shortcut_keeps_the_bundle_path_across_upgrades() {
+  let f = Fixture::new();
+  fs::create_dir(f.payload.join("Probe.app")).unwrap();
+  f.configure(|p| {
+    p["runtime"]["shortcuts"] = json!([{"name":"Probe","executable":"Probe.app","terminal":false,"local":true}]);
+  });
+  for version in ["1.0.0", "2.0.0"] {
+    f.update(version);
+    f.good(&["--local-shortcuts"]);
+    assert_eq!(
+      fs::read_link(f.root.join("Probe.alias")).unwrap(),
+      f.root.join("current/Probe.app")
+    );
+    assert!(f.root.join("Probe.alias").is_dir());
+  }
+  assert!(f.uninstall(&[]).status.success());
 }
 
 #[cfg(windows)]
@@ -363,35 +473,36 @@ fn current_manual_selection_is_preserved_until_interactive_confirmation() {
   );
 }
 
-#[cfg(windows)]
 #[test]
 fn current_rejects_unknown_directory_and_foreign_target_without_modification() {
   for foreign in [false, true] {
     let f = Fixture::new();
-    f.enable_current();
     f.good(&[]);
-    junction::delete(f.root.join("current")).unwrap();
+    #[cfg(windows)]
     fs::remove_dir(f.root.join("current")).unwrap();
+    #[cfg(unix)]
+    fs::remove_file(f.root.join("current")).unwrap();
     if foreign {
+      #[cfg(windows)]
       junction::create(&f.payload, f.root.join("current")).unwrap();
+      #[cfg(unix)]
+      std::os::unix::fs::symlink(&f.payload, f.root.join("current")).unwrap();
     } else {
       fs::create_dir(f.root.join("current")).unwrap();
       fs::write(f.root.join("current/keep"), "preserve").unwrap();
     }
     let result = f.run(&[]);
     assert!(!result.status.success());
-    assert!(f.payload.join("probe.exe").is_file());
+    assert!(f.payload.join(if cfg!(windows) { "probe.exe" } else { "probe" }).is_file());
     if !foreign {
       assert_eq!(fs::read_to_string(f.root.join("current/keep")).unwrap(), "preserve");
     }
   }
 }
 
-#[cfg(windows)]
 #[test]
-fn current_recovers_interruption_between_junction_renames() {
+fn current_recovers_interruption_before_publishing_the_staged_link() {
   let f = Fixture::new();
-  f.enable_current();
   f.good(&[]);
   let first = f.receipt()["active"].as_str().unwrap().to_owned();
   f.update("2.0.0");
@@ -400,10 +511,11 @@ fn current_recovers_interruption_between_junction_renames() {
   let second = receipt["active"].as_str().unwrap();
   let management = f.root.join("installer");
   fs::write(management.join("pending.yaml"), serde_saphyr::to_string(&receipt).unwrap()).unwrap();
-  junction::delete(f.root.join("current")).unwrap();
-  fs::remove_dir(f.root.join("current")).unwrap();
+  fs::rename(f.root.join("current"), management.join("current-new")).unwrap();
+  #[cfg(windows)]
   junction::create(f.root.join("app").join(&first), management.join("current-old")).unwrap();
-  junction::create(f.root.join("app").join(second), management.join("current-new")).unwrap();
+  #[cfg(unix)]
+  std::os::unix::fs::symlink(f.root.join("app").join(&first), f.root.join("current")).unwrap();
   fs::write(
     management.join("current-pending.yaml"),
     serde_saphyr::to_string(&json!({"name":"current","before":first,"after":second})).unwrap(),
@@ -411,6 +523,10 @@ fn current_recovers_interruption_between_junction_renames() {
   .unwrap();
   f.good(&[]);
   assert_eq!(f.receipt()["active"], second);
+  assert_eq!(
+    fs::canonicalize(f.root.join("current")).unwrap(),
+    fs::canonicalize(f.root.join("app").join(second)).unwrap()
+  );
   assert!(!management.join("pending.yaml").exists());
   assert!(!management.join("current-pending.yaml").exists());
   assert!(!management.join("current-old").exists());
@@ -825,7 +941,7 @@ fn zip_payload_preserves_permissions_and_refuses_traversal() {
   assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
 }
 #[test]
-fn local_and_external_shortcuts_are_independent() {
+fn current_local_and_external_shortcuts_are_independent() {
   let f = Fixture::new();
   let desktop = f._temp.path().join("desktop");
   let arg = format!("desktop-dir={}", desktop.display());
@@ -839,6 +955,11 @@ fn local_and_external_shortcuts_are_independent() {
   };
   assert!(f.root.join(format!("Probe.{extension}")).exists());
   assert!(desktop.join(format!("Probe.{extension}")).exists());
+  #[cfg(unix)]
+  for location in [&f.root, &desktop] {
+    let shortcut = fs::read_to_string(location.join(format!("Probe.{extension}"))).unwrap();
+    assert!(shortcut.contains(f.root.join("current/probe").to_str().unwrap()));
+  }
   assert!(f.uninstall(&[]).status.success());
   assert!(!desktop.join(format!("Probe.{extension}")).exists());
 }
@@ -926,10 +1047,12 @@ fn package_snapshot_runs_after_source_is_removed() {
 }
 
 #[test]
-fn modified_older_build_is_retained_by_pruning() {
+fn current_modified_older_build_is_retained_by_pruning() {
   let f = Fixture::new();
   f.good(&[]);
   let first = f.receipt()["active"].as_str().unwrap().to_string();
+  f.update("2.0.0");
+  f.good(&[]);
   fs::write(
     f.root
       .join("app")
@@ -938,8 +1061,6 @@ fn modified_older_build_is_retained_by_pruning() {
     "modified",
   )
   .unwrap();
-  f.update("2.0.0");
-  f.good(&[]);
   f.update("3.0.0");
   f.good(&["--prune-old-versions"]);
   assert!(f.receipt()["builds"].get(&first).is_some());
@@ -1014,11 +1135,16 @@ fn pruning_retains_locked_old_build_without_partial_deletion() {
 
 #[cfg(windows)]
 #[test]
-fn updating_while_stable_shim_is_in_use_only_changes_sidecar() {
+fn current_update_keeps_in_use_shim_and_sidecar_unchanged() {
   use std::os::windows::fs::OpenOptionsExt;
   let f = Fixture::new();
   f.good(&[]);
   let before = fs::read_to_string(f.bin.join("probe.shim")).unwrap();
+  let sidecar = fs::OpenOptions::new()
+    .read(true)
+    .share_mode(1)
+    .open(f.bin.join("probe.shim"))
+    .unwrap();
   let held = fs::OpenOptions::new()
     .read(true)
     .share_mode(1)
@@ -1026,7 +1152,8 @@ fn updating_while_stable_shim_is_in_use_only_changes_sidecar() {
     .unwrap();
   f.update("2.0.0");
   f.good(&[]);
-  assert_ne!(before, fs::read_to_string(f.bin.join("probe.shim")).unwrap());
+  assert_eq!(before, fs::read_to_string(f.bin.join("probe.shim")).unwrap());
+  drop(sidecar);
   drop(held);
   assert!(f.uninstall(&[]).status.success());
 }

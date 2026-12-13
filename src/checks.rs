@@ -128,15 +128,16 @@ pub fn validate(package: &Package) -> Result<()> {
       !["app", "installer"].contains(&activation.name.to_ascii_lowercase().as_str()),
       "Reserved activation directory name"
     );
-    ensure!(
-      !package
-        .runtime
-        .commands
-        .iter()
-        .any(|c| c.name.eq_ignore_ascii_case(&activation.name)),
-      "Activation directory conflicts with a command"
-    );
   }
+  let activation_name = package.runtime.activation_name();
+  ensure!(
+    !package
+      .runtime
+      .commands
+      .iter()
+      .any(|c| c.name.eq_ignore_ascii_case(activation_name)),
+    "Activation directory conflicts with a command"
+  );
   if let Some(path) = &package.runtime.path {
     ensure!(
       package.platform == "windows" && ["system", "user"].contains(&path.scope.as_str()),
@@ -159,13 +160,8 @@ pub fn validate(package: &Package) -> Result<()> {
         && !package.runtime.profiles.values().any(|v| v.values.contains_key("add-to-path")),
       "runtime.path conflicts with add-to-path"
     );
-    let activation = package
-      .runtime
-      .activation
-      .as_ref()
-      .context("runtime.path requires current activation")?;
     ensure!(
-      path.directory == format!("${{install-dir}}/{}", activation.name),
+      path.directory == format!("${{install-dir}}/{activation_name}"),
       "PATH must expose this installation's current directory"
     );
   }

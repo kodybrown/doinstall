@@ -77,7 +77,7 @@ require the same package and requested destinations.
 Shortcuts are available to console and GUI applications. YAML declares which
 options are allowed and their defaults; CLI overrides and interactive choices
 must respect those permissions. Support Windows Start menu and desktop shortcuts,
-Linux application/desktop entries where supported, and macOS desktop aliases.
+Linux application/desktop entries where supported, and macOS desktop links.
 Terminal behavior, arguments, working directory, and icons need explicit metadata.
 Desktop integration must be tested with an actual GUI consumer, including WinExe.
 
@@ -123,6 +123,7 @@ pts/
       installer.yaml
       installation.yaml
       <application files>
+  current -> app/1.3.0-def456/
 ```
 
 The executable has no `.exe` suffix on Unix. The root management receipt is
@@ -143,9 +144,9 @@ settings through links into individual builds.
 
 Convenience commands and optional shortcuts live in the application root:
 for example `pts.lnk`, `pts.exe` plus `pts.shim`, or a Unix command symlink and
-desktop launcher/alias. There are independent local and external
-launchers targeting the active application build directly. External shortcuts
-are refreshed on installation, without chaining through local ones.
+desktop shortcut. Local and external launchers independently target
+the selected application through `current`. Payload-relative icons and working
+directories use the same link.
 Both sets require ownership tracking, collision checks, and uninstall handling.
 
 Encourage versioned installations. `--prune-old-versions`, a YAML default, or an
@@ -156,11 +157,11 @@ otherwise unsafe-to-remove builds and report them. Without pruning, retain older
 builds. Installations from previous formats are unsupported; do not import them
 or adopt their directories and launchers.
 
-### Optional current activation
+### Current activation
 
-Windows x64 packages can opt into a receipt-owned `current` junction. This mode
-uses the same immutable builds, inventories and pending-installation recovery;
-its commands and shortcuts follow the selected directory. A separate junction
+The receipt owns a `current` junction on Windows or symlink on Linux and macOS.
+Build inventories and lifecycle operations use physical version directories.
+Commands and shortcuts follow the selected directory. A separate link
 journal covers switching, interruption and failed executable validation. Valid
 manual selection of an owned build requires confirmation before replacement.
 The configuration and online-source contract is defined in INSTALLATION.md.

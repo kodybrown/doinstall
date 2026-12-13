@@ -454,8 +454,8 @@ The listing uses `application.name`, `application.version`, and
 `application.author` (publisher), plus the resolved installation directory.
 The first declared shortcut supplies its icon or executable, even if the user
 skips shortcut creation. Without shortcuts, the first command supplies its
-executable. The icon follows `current` when configured, otherwise the active
-build. Windows **Uninstall** runs the retained `installer\installer.exe` with
+executable. The icon follows the active build through `current`.
+Windows **Uninstall** runs the retained `installer\installer.exe` with
 `uninstall --interactive`. The quiet uninstall command preserves settings.
 
 DoInstall creates one key per application ID and installation directory under
@@ -469,9 +469,8 @@ removal before application files are changed.
 ## Online GitHub ZIP sources (Windows x64)
 
 Schema 1 also accepts a `source` instead of a local `payload`. An authored online
-recipe omits `application.version`: the GitHub release tag supplies it. Existing
-local-payload configurations retain their behavior. New policy blocks use strict
-field/type validation. Interactive online/current installers use the same themed
+recipe omits `application.version` because the GitHub release tag supplies it.
+Policy blocks use strict field/type validation. Interactive online installers use the same themed
 setup form as bundled installers, with release resolution/download progress and
 modal MSI/manual-selection confirmations. `--plain` selects line prompts;
 `--non-interactive` remains unattended. The form shows the selected PATH scope
@@ -513,7 +512,23 @@ assets are available or executable. The runtime also accepts producer-only
 no destination actions and are omitted from installed snapshots. `build-steps`
 remain unsupported by the runtime.
 
-### Managed current junctions and validation
+## Managed current links and validation
+
+Every installation creates `current` in the application root by default.
+Windows uses a directory junction. Linux and macOS use a symbolic link.
+The link selects the build activated by the last successful install, including
+when you deliberately reinstall an older version. DoInstall never chooses a
+build by sorting the contents of `app/`.
+
+No additional YAML is required for this layout. The optional Windows x64
+`runtime.activation` block below makes the policy explicit and can specify
+a different link name. An update must keep the recorded name. Reserve that
+name for the link when choosing command names.
+
+When updating a recognized installation with direct launchers, DoInstall
+creates the link if its location is unused and updates the owned launchers.
+A manually created link or an edited shim blocks the update. DoInstall
+does not adopt either, even if the target is the active build.
 
 ```yaml
 runtime:
@@ -532,20 +547,21 @@ runtime:
   preserve-files: [application.json]
 ```
 
-Opt-in junction activation keeps `installer/` and `app/<version-build>/`, adding
-`current` at the root. Commands and shortcuts in this mode follow `current`.
-The actual payload is validated before destination writes; the activated junction
-is validated again. Validation uses the specified executable directly, argument
-boundaries are preserved, stdin is closed, process descendants are contained,
-and a 1..120-second timeout is mandatory. Trimmed UTF-8 stdout must match exactly;
-output above 64 KiB is rejected. `${version}` is the resolved application version.
+If `validation` is configured, DoInstall checks the payload before destination
+writes and repeats the check through the activated link.
+DoInstall runs the specified executable directly, preserves argument boundaries,
+closes stdin and contains process descendants. Set a timeout of 1..120 seconds.
+Trimmed UTF-8 stdout must match exactly. Output above 64 KiB is rejected.
+`${version}` is the resolved application version.
 
-Activation is receipt-owned and journaled across directory renames. Failure of
-post-activation validation restores the previous selection; interruption retains
-retry state. Files, ordinary directories, foreign targets, and unknown builds
+DoInstall records link ownership in the installation receipt. Unix switches
+the symlink with one rename. Windows moves the prior junction aside before
+putting the new one in place. If validation fails, DoInstall restores the
+previous selection. A journal allows retry after interruption.
+Files, ordinary directories, foreign targets, and unknown builds
 are refused. Manual selection of another validated owned build prompts before
-replacement and is refused unattended. Close processes using the managed root
-before switching; the installer never terminates existing application processes.
+replacement and is refused unattended. On Windows close processes using the
+managed root before switching. DoInstall never terminates existing applications.
 Retain versions by leaving `prune-old-versions` false. General data/schema rollback
 compatibility is not implied by changing an executable selection.
 
@@ -571,7 +587,7 @@ runtime:
     elevation: when-needed
 ```
 
-This policy replaces `add-to-path`; specifying both in configuration is an error.
+This Windows policy replaces `add-to-path`. Specifying both in configuration is an error.
 The explicit CLI opt-out `--set add-to-path=false` disables all PATH writes for
 disposable acceptance. `scope` is `user` or `system`, independent of installation
 scope. The directory must expose this installation's managed junction. Remove
@@ -605,7 +621,7 @@ No MSI uninstall or machine installation modification is performed.
 
 ### Windows Terminal profiles
 
-Windows packages using `current` activation can declare an optional Terminal
+Windows packages can declare an optional Terminal
 profile. Keep its GUID stable across versions:
 
 ```yaml
@@ -888,8 +904,8 @@ terminals keep their environment; reopen them to use the new command. Uninstall
 removes only owned shims/sidecars and retains PATH entries, including shared parent
 directories that may contain other applications' commands. Automatic PATH changes
 are unavailable on Linux/macOS; add the selected directory to your shell's PATH.
-Explicit directory aliases are resolved before operating; managed child links
-and junctions are rejected.
+DoInstall resolves explicit directory aliases before operating. It rejects
+unexpected links and junctions inside managed paths.
 
 ```text
 example/
@@ -902,16 +918,19 @@ example/
       installer.yaml
       installation.yaml
       <application files>
+  current -> app/1.2.0-<build-id>/
   example.exe
   example.shim
   Example App.lnk          # when local shortcuts are enabled
 ```
 
-Unix root commands are symlinks. Windows root commands use the existing native
-shim plus a `.shim` sidecar. These provide a stable launch path while the real
-executable remains in its build directory. External commands/shortcuts point
-directly to that same build, not through the root launcher. Installation refreshes
-both sets. No fixed-location payload mode is implemented.
+Root and additional commands both use `current`. For example, the Windows
+shim reads `path = "C:\Apps\example\current\example.exe"` from its `.shim`
+sidecar. A Unix command symlink targets `<install-dir>/current/example`.
+Local and external shortcuts use the same stable path for their executable,
+icon and working directory. An upgrade can leave identical launchers in place.
+Use `current` in your own references if you want them to follow updates.
+Paths that explicitly name a build remain pinned to that build.
 
 Each build has a configuration snapshot and immutable inventory receipt. The
 management receipt records actual locations, active/previous builds, launcher
@@ -961,11 +980,11 @@ behavior. Linux uses `.desktop` files with `Terminal` metadata; desktop visibili
 and trust still depend on the desktop environment. Defaults use `~/Desktop` and
 `$XDG_DATA_HOME/applications` (falling back to `~/.local/share/applications`);
 localized/custom desktop locations can use `desktop-dir`.
-macOS GUI aliases target app bundles and use their launch defaults/icon; aliases
-with custom arguments, working directories, or icons are rejected. Terminal
+macOS GUI shortcuts are symlinks to app bundles through `current` and use the
+bundle's launch defaults and icon. Custom arguments, working directories and
+icons are rejected for GUI shortcuts. Terminal
 shortcuts use `.command` files with explicit arguments and working directories.
-macOS has no Start menu: requesting it fails. Desktop aliases may require Finder
-automation permission; native macOS acceptance remains pending.
+macOS has no Start menu. Requesting it fails. Native macOS acceptance remains pending.
 
 ## Uninstall, settings, and ownership
 

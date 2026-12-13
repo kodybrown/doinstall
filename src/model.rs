@@ -75,6 +75,13 @@ pub struct Runtime {
   pub preserve_files: Vec<String>,
 }
 
+impl Runtime {
+  // Keep the implicit default out of serialized snapshots and build fingerprints.
+  pub fn activation_name(&self) -> &str {
+    self.activation.as_ref().map_or("current", |a| &a.name)
+  }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ThemeName {
