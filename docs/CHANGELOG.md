@@ -1064,3 +1064,10 @@ shared Codex instructions before changing the project.
   three installation-root tests, formatting, strict Clippy, executable and
   shim inspection, and whitespace checks. Windows Shell listed a disposable
   app in Programs and Features and removed it after interactive uninstall.
+
+### 2026-12-13 Include the junction license in Windows packages
+
+- Collect the complete MIT license shipped as `COPYRIGHT` in the locked
+  `junction 2.1.0` crate. Keep the missing-license check for other dependencies.
+- Windows x64 package acceptance passed. The archived file matched the crate
+  byte for byte and appeared in `THIRD-PARTY.json`.

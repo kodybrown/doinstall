@@ -267,10 +267,13 @@ fn licenses(stage: &Path) -> Result<()> {
     let mut selected = vec![];
     for entry in fs::read_dir(&directory)? {
       let entry = entry?;
-      let name = entry.file_name().to_string_lossy().to_uppercase();
-      if ["LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE"]
-        .iter()
-        .any(|s| name.starts_with(s))
+      let filename = entry.file_name().to_string_lossy().to_uppercase();
+      // This locked crate ships its complete MIT license as COPYRIGHT. A
+      // copyright notice alone is not sufficient evidence for other crates.
+      if (name == "junction-2.1.0" && filename == "COPYRIGHT")
+        || ["LICENSE", "LICENCE", "COPYING", "NOTICE", "UNLICENSE"]
+          .iter()
+          .any(|s| filename.starts_with(s))
       {
         if entry.file_type()?.is_dir() {
           files(&directory, &entry.path(), &mut selected)?;
