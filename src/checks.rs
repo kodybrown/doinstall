@@ -212,12 +212,12 @@ pub fn user_program_files() -> Result<String> {
   {
     use windows::Win32::{
       System::Com::CoTaskMemFree,
-      UI::Shell::{FOLDERID_UserProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT},
+      UI::Shell::{FOLDERID_UserProgramFiles, SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY},
     };
-    // The shell allocates this string. Resolve it in the original user's process,
-    // before any alternate administrator credentials can change the identity.
+    // A fresh profile may have no Programs directory. Resolve the original
+    // user's configured path without requiring or creating it during setup.
     unsafe {
-      let value = SHGetKnownFolderPath(&FOLDERID_UserProgramFiles, KF_FLAG_DEFAULT, None)?;
+      let value = SHGetKnownFolderPath(&FOLDERID_UserProgramFiles, KF_FLAG_DONT_VERIFY, None)?;
       let result = value.to_string().context("Invalid user Programs folder");
       CoTaskMemFree(Some(value.0.cast()));
       result

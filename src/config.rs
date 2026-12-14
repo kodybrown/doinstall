@@ -686,6 +686,13 @@ mod tests {
     }
     assert!(application_data_directory("relative/home", None, None).is_err());
   }
+  #[cfg(windows)]
+  #[test]
+  fn setup_resolves_user_programs_even_on_a_fresh_profile() {
+    let values = builtins().expect("resolve setup defaults before the first user application is installed");
+    assert!(std::path::Path::new(&values["user-program-files"]).is_absolute());
+  }
+
   fn package() -> Package {
     serde_json::from_value(json!({"schema":1,"application":{"id":"test","name":"Test","version":"1"},
       "platform":platform(),"architecture":architecture(),"payload":"payload","runtime":{"commands":[{"name":"test","executable":"test.exe"}]}})).unwrap()

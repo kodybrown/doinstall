@@ -1093,3 +1093,8 @@ shared Codex instructions before changing the project.
 - Preserve Unix executable permissions when a Windows builder writes a Linux
   payload ZIP or a self-extracting package.
 - Replace withdrawn Serde and pin-project-lite versions in the lockfile.
+
+### 2026-12-13 Resolve setup defaults on fresh Windows profiles
+
+- Resolve the configured per-user Programs path even when the directory has
+  never been created. Reading installer defaults leaves the profile untouched.
