@@ -89,7 +89,8 @@ pub fn package(
   verify_entries(&package, &staged_payload)?;
   let mut inventory = files::inventory(&staged_payload)?;
   if cross_unix {
-    // Carry target modes in a ZIP when the builder cannot represent them.
+    // ZIP defaults to the host system. Mark Unix modes explicitly so a
+    // Windows builder preserves the target's executable bits on reread.
     target_modes(
       &package,
       &mut inventory,
@@ -99,7 +100,12 @@ pub fn package(
     let mut zip = zip::ZipWriter::new(fs::File::create(&archive)?);
     zip_directories(&mut zip, &staged_payload, &staged_payload)?;
     for (name, record) in &inventory {
-      zip.start_file(name, zip::write::SimpleFileOptions::default().unix_permissions(record.mode))?;
+      zip.start_file(
+        name,
+        zip::write::SimpleFileOptions::default()
+          .system(zip::System::Unix)
+          .unix_permissions(record.mode),
+      )?;
       std::io::copy(&mut fs::File::open(staged_payload.join(name))?, &mut zip)?;
     }
     zip.finish()?;
@@ -362,7 +368,7 @@ fn target_modes(
       if let Some(mode) = entry.unix_mode()
         && mode & 0o777 != 0
       {
-        modes.insert(entry.name().to_owned(), mode & 0o777);
+        modes.insert(entry.name()?.into_owned(), mode & 0o777);
       }
     }
   }
@@ -389,7 +395,12 @@ fn zip_directories(zip: &mut zip::ZipWriter<fs::File>, root: &Path, current: &Pa
         .context("Non UTF-8 payload directory")?
         .replace('\\', "/")
         + "/";
-      zip.add_directory(name, zip::write::SimpleFileOptions::default().unix_permissions(0o755))?;
+      zip.add_directory(
+        name,
+        zip::write::SimpleFileOptions::default()
+          .system(zip::System::Unix)
+          .unix_permissions(0o755),
+      )?;
       zip_directories(zip, root, &path)?;
     }
   }

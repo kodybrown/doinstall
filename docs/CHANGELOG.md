@@ -1084,3 +1084,12 @@ shared Codex instructions before changing the project.
   launch, ownership, interrupted activation, pruning and uninstall. Windows
   checks also covered Start Menu links, registration and validation recovery.
   The macOS ARM64 binaries and tests passed cross-target type checking.
+
+### 2026-12-13 Prepare DoInstall 0.3.1 for publication
+
+- Update ZIP, JSON and filesystem dependencies to address published advisories.
+  Use checked ZIP entry names during payload extraction, self-extraction and
+  release inspection, retaining the existing path, link and inventory checks.
+- Preserve Unix executable permissions when a Windows builder writes a Linux
+  payload ZIP or a self-extracting package.
+- Replace withdrawn Serde and pin-project-lite versions in the lockfile.

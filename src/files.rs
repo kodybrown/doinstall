@@ -289,7 +289,8 @@ pub fn extract(source: &Path, target: &Path) -> Result<()> {
     let mut entry = archive.by_index(i)?;
     total = total.checked_add(entry.size()).context("ZIP size overflow")?;
     ensure!(total <= 8 * 1024 * 1024 * 1024, "ZIP expands beyond 8 GiB");
-    let rel = entry.name().trim_end_matches('/');
+    let name = entry.name()?;
+    let rel = name.trim_end_matches('/');
     // Validate the original name, so normalization cannot hide traversal.
     let path = target.join(relative(rel)?);
     ensure!(names.insert(rel.to_ascii_lowercase()), "Duplicate ZIP path: {rel}");

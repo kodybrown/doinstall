@@ -167,13 +167,16 @@ pub fn assemble(
   for (name, mode) in &directory_modes {
     zip.add_directory(
       format!("{name}/"),
-      zip::write::SimpleFileOptions::default().unix_permissions(if *mode == 0 { 0o755 } else { *mode }),
+      zip::write::SimpleFileOptions::default()
+        .system(zip::System::Unix)
+        .unix_permissions(if *mode == 0 { 0o755 } else { *mode }),
     )?;
   }
   for (name, record) in &inventory {
     zip.start_file(
       name,
       zip::write::SimpleFileOptions::default()
+        .system(zip::System::Unix)
         .compression_method(zip::CompressionMethod::Deflated)
         .unix_permissions(if record.mode == 0 { 0o644 } else { record.mode }),
     )?;
@@ -320,10 +323,11 @@ impl Bundle {
     // aliases, duplicate entries, or unrecorded files are permitted.
     for index in 0..archive.len() {
       let entry = archive.by_index(index)?;
+      let raw = entry.name()?;
       let name = if entry.is_dir() {
-        entry.name().strip_suffix('/').unwrap_or(entry.name())
+        raw.strip_suffix('/').unwrap_or(&raw)
       } else {
-        entry.name()
+        raw.as_ref()
       };
       files::relative(name)?;
       ensure!(seen.insert(name.to_ascii_lowercase()), "Duplicate embedded ZIP path");
@@ -347,14 +351,15 @@ impl Bundle {
     }
     for index in 0..archive.len() {
       let mut entry = archive.by_index(index)?;
+      let name = entry.name()?;
       if entry.is_dir() {
-        let path = target.join(files::relative(entry.name().strip_suffix('/').unwrap_or(entry.name()))?);
+        let path = target.join(files::relative(name.strip_suffix('/').unwrap_or(&name))?);
         files::safe_path(&path)?;
         fs::create_dir_all(path)?;
         continue;
       }
-      let record = &self.manifest.files[entry.name()];
-      let path = target.join(files::relative(entry.name())?);
+      let record = &self.manifest.files[name.as_ref()];
+      let path = target.join(files::relative(&name)?);
       files::safe_path(&path)?;
       fs::create_dir_all(path.parent().context("Embedded file needs a parent")?)?;
       files::safe_path(&path)?;

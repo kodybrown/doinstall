@@ -357,7 +357,7 @@ fn zip_entries(reader: impl Read + std::io::Seek) -> Result<Vec<Entry>> {
       !entry.is_dir() && (mode & 0o170000 == 0 || mode & 0o170000 == 0o100000),
       "Only regular archive files allowed"
     );
-    let name = entry.name().to_owned();
+    let name = entry.name()?.into_owned();
     let mut bytes = vec![];
     entry.read_to_end(&mut bytes)?;
     result.push((name, bytes, mode));
@@ -454,7 +454,7 @@ fn inspect_installer(path: &Path, expected: &Inventory, markers: &BTreeSet<Strin
     if entry.is_dir() {
       continue;
     }
-    let name = entry.name().to_owned();
+    let name = entry.name()?.into_owned();
     ensure!(safe_name(&name) && found.insert(name.clone()), "Unsafe installer entry");
     let mut bytes = vec![];
     entry.read_to_end(&mut bytes)?;
