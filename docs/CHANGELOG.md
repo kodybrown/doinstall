@@ -1098,3 +1098,9 @@ shared Codex instructions before changing the project.
 
 - Resolve the configured per-user Programs path even when the directory has
   never been created. Reading installer defaults leaves the profile untouched.
+
+### 2026-12-13 Isolate concurrent Windows registrations
+
+- Create the shared per-user Uninstall registry parent before staging a new
+  application entry. Each application's values still commit with activation,
+  and uninstall never creates the shared parent.

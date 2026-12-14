@@ -15,6 +15,29 @@ use windows::{
 // Hash the exact names, types and bytes in sorted order. An unexpected value
 // (including a hidden flag or a different uninstall command) blocks removal.
 type Values = BTreeMap<String, (u32, Vec<u8>)>;
+const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+
+// On a new profile the shared container may not exist. Creating it inside the
+// first application's transaction hides it from concurrent registrations
+// until activation commits. Only the application-specific key belongs in it.
+fn ensure_uninstall_parent() -> Result<()> {
+  let mut parent = Owned::<HKEY>::default();
+  unsafe {
+    RegCreateKeyExW(
+      HKEY_CURRENT_USER,
+      &HSTRING::from(UNINSTALL),
+      None,
+      PCWSTR::null(),
+      REG_OPTION_NON_VOLATILE,
+      KEY_READ,
+      None,
+      &mut *parent,
+      None,
+    )
+    .ok()
+    .context("Open or create the per-user Uninstall registry parent")
+  }
+}
 
 fn entries(root: &Path, package: &Package, build: &Path) -> Result<Values> {
   let app = &package.application;
@@ -131,10 +154,10 @@ impl Registration {
     result.hash = desired.as_ref().map(digest).transpose()?;
     files::name(app_id)?;
     let location = files::hash(root.to_string_lossy().to_lowercase().as_bytes());
-    let path = HSTRING::from(format!(
-      r"Software\Microsoft\Windows\CurrentVersion\Uninstall\DoInstall.{app_id}.{}",
-      &location[..16]
-    ));
+    let path = HSTRING::from(format!(r"{UNINSTALL}\DoInstall.{app_id}.{}", &location[..16]));
+    if desired.is_some() {
+      ensure_uninstall_parent()?;
+    }
     let tx = unsafe { Owned::new(CreateTransaction(null_mut(), null_mut(), 0, 0, 0, 0, PCWSTR::null())?) };
     let mut key = Owned::<HKEY>::default();
     let access = KEY_READ | KEY_SET_VALUE;
@@ -158,7 +181,8 @@ impl Registration {
           *tx,
           None,
         )
-        .ok()?;
+        .ok()
+        .context("Create application-specific Windows registration")?;
       }
       ensure!(disposition == REG_CREATED_NEW_KEY, "Windows registration appeared during setup");
     } else {
